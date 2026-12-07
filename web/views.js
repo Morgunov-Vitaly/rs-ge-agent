@@ -246,12 +246,19 @@ function dashboardView({ session, dashboard, error = '', now = new Date(), submi
                         <input type="hidden" name="kind" value="draft">
                         <button class="button button-secondary" type="submit">Подготовить черновик ${icon('arrow')}</button>
                     </form>` : ''}
+                    ${!summary.isFiled && !currentPeriod ? `<form method="post" action="/declarations" class="submit-action">
+                        <input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}">
+                        <input type="hidden" name="year" value="${period.year}">
+                        <input type="hidden" name="month" value="${period.month}">
+                        <input type="hidden" name="kind" value="submit_preview">
+                        <button class="button button-secondary" type="submit">Проверить перед отправкой ${icon('arrow')}</button>
+                    </form>` : ''}
                     ${submissionEnabled && !summary.isFiled && !currentPeriod ? `<form method="post" action="/declarations" class="submit-action">
                         <input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}">
                         <input type="hidden" name="year" value="${period.year}">
                         <input type="hidden" name="month" value="${period.month}">
                         <input type="hidden" name="kind" value="submit">
-                        <button class="button button-secondary" type="submit">Проверить перед отправкой ${icon('arrow')}</button>
+                        <button class="button button-secondary" type="submit">Подготовить отправку ${icon('arrow')}</button>
                     </form>` : ''}
                 </div>
             </section>
@@ -355,7 +362,7 @@ function reportHtml(report) {
 }
 
 function operationView({ session, operation }) {
-    if (operation.kind === 'draft' || operation.kind === 'submit') {
+    if (operation.kind === 'draft' || operation.kind === 'submit_preview' || operation.kind === 'submit') {
         return declarationOperationView({ session, operation });
     }
     const waitingSms = operation.status === 'awaiting_sms';
@@ -419,12 +426,13 @@ function operationView({ session, operation }) {
 function declarationOperationView({ session, operation }) {
     const { kind, status, preview, result } = operation;
     const isDraft = kind === 'draft';
+    const isPreview = kind === 'submit_preview';
     const pending = ['starting', 'checking', 'writing'].includes(status);
     const waitingSms = status === 'awaiting_sms';
     const confirming = status === 'awaiting_confirmation';
     const completed = status === 'completed';
     const failed = status === 'failed';
-    const heading = completed ? (isDraft ? 'Черновик сохранен' : 'Декларация отправлена')
+    const heading = completed ? (isPreview ? 'Черновик проверен' : isDraft ? 'Черновик сохранен' : 'Декларация отправлена')
         : failed ? 'Действие не завершено'
             : confirming ? (isDraft ? 'Проверьте черновик' : 'Подтвердите отправку')
                 : waitingSms ? 'Введите код из SMS' : status === 'writing' ? 'Проверяем и записываем' : 'Проверяем RS.GE';
@@ -434,7 +442,7 @@ function declarationOperationView({ session, operation }) {
         body: `<main class="operation-shell" ${pending || waitingSms || confirming ? `data-operation-id="${escapeHtml(operation.id)}" data-operation-status="${escapeHtml(status)}"` : ''}>
             <a class="back-link" href="/?year=${operation.year}&month=${operation.month}">← Обзор периода ${formatReportPeriod(operation.year, operation.month)}</a>
             <section class="operation-card">
-                <p class="eyebrow">${isDraft ? 'Черновик · сохранение на RS.GE' : 'Декларация · отправка на RS.GE'}</p>
+                <p class="eyebrow">${isPreview ? 'Черновик · проверка перед отправкой' : isDraft ? 'Черновик · сохранение на RS.GE' : 'Декларация · отправка на RS.GE'}</p>
                 <h1>${heading}</h1>
                 ${waitingSms ? `<form class="sms-form" method="post" action="/operations/${escapeHtml(operation.id)}/sms">
                     <input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}">
@@ -460,7 +468,7 @@ function declarationOperationView({ session, operation }) {
                         <form method="post" action="/operations/${escapeHtml(operation.id)}/confirm"><input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}"><button class="button button-primary" type="submit">${isDraft ? (preview.existingFields ? 'Обновить черновик' : 'Сохранить черновик') : 'Отправить декларацию'}</button></form>
                         <form method="post" action="/operations/${escapeHtml(operation.id)}/cancel"><input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}"><button class="button button-secondary" type="submit">Отмена</button></form>
                     </div>` : ''}
-                ${completed ? `<div class="notice notice-success">${isDraft ? (result.updated ? 'Черновик обновлен и проверен на RS.GE. Декларация не отправлена.' : 'Черновик сохранен и проверен на RS.GE. Декларация не отправлена.') : `RS.GE подтвердил статус ${escapeHtml(result.status)}.`}</div>${operation.hasResultImage ? `<figure class="declaration-proof"><img src="/operations/${escapeHtml(operation.id)}/image?kind=result" alt="Скриншот подтвержденного результата RS.GE"><figcaption>Подтверждение RS.GE</figcaption></figure>` : ''}<a class="button button-secondary" href="/">Вернуться к обзору</a>` : ''}
+                ${completed ? `<div class="notice notice-success">${isPreview ? 'Сохраненный черновик совпадает с журналом. Вкладка «Результат» и кнопка подачи доступны. Декларация не отправлена.' : isDraft ? (result.updated ? 'Черновик обновлен и проверен на RS.GE. Декларация не отправлена.' : 'Черновик сохранен и проверен на RS.GE. Декларация не отправлена.') : `RS.GE подтвердил статус ${escapeHtml(result.status)}.`}</div>${isPreview ? `<div class="result-ledger"><div><span>Период</span><strong>${escapeHtml(preview.period)}</strong></div><div><span>Нарастающий доход · гр. 15</span><strong>${money(preview.fields[15])} GEL</strong></div><div><span>Доход за месяц · гр. 20</span><strong>${money(preview.fields[20])} GEL</strong></div><div><span>Налог · гр. 26</span><strong>${money(preview.fields[26])} GEL</strong></div></div>` : ''}${operation.hasResultImage ? `<figure class="declaration-proof"><img src="/operations/${escapeHtml(operation.id)}/image?kind=result" alt="Скриншот подтвержденного результата RS.GE"><figcaption>Подтверждение RS.GE</figcaption></figure>` : ''}<a class="button button-secondary" href="/">Вернуться к обзору</a>` : ''}
                 ${failed ? `<div class="notice notice-error" role="alert">${icon('alert')}<span>${escapeHtml(operation.error)}</span></div><a class="button button-secondary" href="/">Вернуться к обзору</a>` : ''}
             </section>
         </main>`

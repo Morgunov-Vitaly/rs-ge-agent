@@ -532,7 +532,7 @@ function createWebApplication({
             const year = Number(form.year);
             const month = Number(form.month);
             const kind = form.kind;
-            if (!isValidReportPeriod(year, month, now()) || !['draft', 'submit'].includes(kind)) {
+            if (!isValidReportPeriod(year, month, now()) || !['draft', 'submit_preview', 'submit'].includes(kind)) {
                 return send(response, 400, errorView({ session, statusCode: 400, title: 'Некорректные параметры', message: 'Выберите доступный период и действие.' }));
             }
             const period = checkSubmissionPeriod(year, month, now());

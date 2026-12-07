@@ -15,7 +15,7 @@ const {
     readPayerCardTable
 } = require('../connectors/rsge/page-readers');
 const { writeSmallBusinessDraftPage } = require('../connectors/rsge/page-writers');
-const { submitSmallBusinessDeclarationPage } = require('../connectors/rsge/page-submitters');
+const { inspectSmallBusinessSubmissionPage, submitSmallBusinessDeclarationPage } = require('../connectors/rsge/page-submitters');
 
 const SESSION_STORAGE_PATH = config.rsGe.sessionStoragePath;
 const SCREENSHOTS_DIR = config.rsGe.screenshotsDir;
@@ -459,6 +459,11 @@ async function submitSmallBusinessDeclaration(page, preview, options = {}) {
     return result;
 }
 
+async function inspectSmallBusinessSubmission(page, preview, options = {}) {
+    const { ready, screenshotBuffer } = await inspectSmallBusinessSubmissionPage(page, preview, options);
+    return { ready, screenshotBuffer };
+}
+
 function formatIsoDate(year, month, day) {
     const parsed = new Date(Date.UTC(year, month - 1, day));
     if (
@@ -721,6 +726,7 @@ module.exports = {
     createSmallBusinessDraft,
     updateSmallBusinessDraft,
     submitSmallBusinessDeclaration,
+    inspectSmallBusinessSubmission,
     getPaymentHistory,
     parseRsGeDate,
     parsePaymentOrderDate,

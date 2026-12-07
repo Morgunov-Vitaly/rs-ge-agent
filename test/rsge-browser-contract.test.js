@@ -9,7 +9,7 @@ const {
     readPayerCardTable
 } = require('../connectors/rsge/page-readers');
 const { writeSmallBusinessDraftPage } = require('../connectors/rsge/page-writers');
-const { submitSmallBusinessDeclarationPage } = require('../connectors/rsge/page-submitters');
+const { inspectSmallBusinessSubmissionPage, submitSmallBusinessDeclarationPage } = require('../connectors/rsge/page-submitters');
 const {
     ACCOUNTING_URL,
     acknowledgePayerCardNotice,
@@ -159,6 +159,20 @@ test('submits an unchanged draft through the explicit confirmation and proves Se
         assert.equal(result.fields[20], 2000.5);
         assert.ok(Buffer.isBuffer(result.screenshotBuffer));
         assert.ok(Buffer.isBuffer(result.pdfBuffer));
+    });
+});
+
+test('submission preflight opens result tab without sending', async () => {
+    await withFixture('declarations-draft-submit.html', async (page) => {
+        const draft = await readSmallBusinessDraftPage(page, '10.2026');
+        const inspection = await inspectSmallBusinessSubmissionPage(page, {
+            period: '10.2026', fields: { ...draft.fields }
+        });
+        assert.equal(inspection.ready, true);
+        assert.ok(Buffer.isBuffer(inspection.screenshotBuffer));
+        assert.equal(await page.evaluate(() => window.__nextClicks), 1);
+        assert.equal(await page.evaluate(() => window.__submitClicks), 0);
+        assert.equal(await page.evaluate(() => window.__submitted), false);
     });
 });
 

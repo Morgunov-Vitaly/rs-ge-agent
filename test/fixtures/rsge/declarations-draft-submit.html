@@ -35,33 +35,32 @@
         <input id="fixture_17" class="decl_input_tb" value="2000.50">
         <input id="fixture_18" class="decl_input_tb" value="0">
         <input id="fixture_19" class="decl_input_tb" value="0">
-        <input id="fixture_20" class="decl_input_tb" value="2000.50">
+        <input id="fixture_20" class="decl_input_t" value="2000.50">
         <input id="fixture_21" class="decl_input_tb" value="0">
         <input id="fixture_26" class="decl_input_tb" value="20.01">
-        <button type="button" data-action="submit-declaration">გაგზავნა</button>
-    </section>
-
-    <section id="submit-confirmation" class="window_panel" role="dialog" style="display: none">
-        <p>ნამდვილად გსურთ დეკლარაციის გაგზავნა?</p>
-        <button type="button" data-action="confirm-submit">დიახ</button>
-        <button type="button" data-action="cancel-submit">არა</button>
+        <ul><li class="ks_tab main_tab active_tab">დეკლარაცია</li><li class="ks_tab result_tab">შედეგი</li></ul>
+        <ul><li class="next">შემდეგ</li><li class="send btn_disable" style="display: none">გადაგზავნა</li></ul>
     </section>
 
     <script>
         window.__submitted = false;
         window.__submitClicks = 0;
         const editor = document.getElementById('draft-window');
-        const confirmation = document.getElementById('submit-confirmation');
-        document.querySelector('[data-action="submit-declaration"]').addEventListener('click', () => {
-            window.__submitClicks += 1;
-            confirmation.style.display = 'block';
+        window.__nextClicks = 0;
+        document.querySelector('li.next').addEventListener('click', () => {
+            window.__nextClicks += 1;
+            document.querySelector('.main_tab').classList.remove('active_tab');
+            document.querySelector('.result_tab').classList.add('active_tab');
+            document.querySelector('li.send').classList.remove('btn_disable');
+            document.querySelector('li.send').style.display = 'list-item';
         });
-        document.querySelector('[data-action="confirm-submit"]').addEventListener('click', () => {
+        document.querySelector('li.send').addEventListener('click', () => {
+            window.__submitClicks += 1;
+            if (!confirm('დარწმუნებული ხართ, რომ დეკლარაციაში (ძირითად ნაწილსა  და დანართებში) სრულად გაქვთ შეტანილი ინფორმაცია და გსურთ დეკლარაციის გადაგზავნა?')) return;
             window.__submitted = true;
             document.getElementById('declaration-status').textContent = 'გადაგზავნილი';
             document.querySelector('#declaration-row td:nth-child(6)').textContent = '19.11.2026 12:05';
             editor.style.display = 'none';
-            confirmation.style.display = 'none';
         });
     </script>
 </body>

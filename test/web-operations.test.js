@@ -221,6 +221,40 @@ test('web submission cannot start while safety flag is disabled', () => {
     );
 });
 
+test('web preflight checks a saved draft without enabling submission or writing', async () => {
+    let writes = 0;
+    const fields = { 15: 100, 16: 1, 17: 100, 18: 0, 19: 0, 20: 100, 21: 0, 26: 1 };
+    const manager = createOperationManager({
+        loginToRsGe: async () => ({ page: {}, browser: { close: async () => undefined } }),
+        createRsGeClient: () => ({ inspectSmallBusinessSubmission: async (preview) => {
+            assert.equal(preview.fields[20], 100);
+            return { ready: true, screenshotBuffer: Buffer.from('result-tab') };
+        } }),
+        executeAccountCheck: async () => { throw new Error('wrong action'); },
+        executeDeclarationReviewAction: async () => ({
+            exists: true, draft: { exists: true, status: 'Сохранен', fields },
+            summary: { totalIncomeGel: 100, totalTaxGel: 1, recordsCount: 1 },
+            yearSummary: { totalIncomeGel: 100 }
+        }),
+        executeAction: async () => { writes += 1; },
+        recordsRepository: {},
+        logger: { error() {}, warn() {} }
+    });
+    const started = manager.start({ sessionId: 'owner', year: 2026, month: 10, kind: 'submit_preview' });
+    const done = await waitFor(
+        () => manager.get({ id: started.id, sessionId: 'owner' }),
+        (operation) => operation.status === 'completed'
+    );
+    assert.equal(done.result.ready, true);
+    assert.equal(done.preview.fields[26], 1);
+    assert.equal(done.hasResultImage, true);
+    assert.equal(manager.confirm({ id: started.id, sessionId: 'owner' }), false);
+    assert.equal(writes, 0);
+    const html = operationView({ session: { csrfToken: 'test-csrf' }, operation: done });
+    assert.match(html, /Декларация не отправлена/);
+    assert.doesNotMatch(html, /Отправить декларацию/);
+});
+
 test('cancelling web draft releases the browser without writing', async () => {
     let closed = false;
     let writes = 0;

@@ -145,6 +145,20 @@ function createOperationManager({
                 const preview = operation.kind === 'draft'
                     ? buildDeclarationDraftPreview({ year: operation.year, month: operation.month, summary: review.summary, yearSummary: review.yearSummary })
                     : buildDeclarationSubmissionPreview({ year: operation.year, month: operation.month, summary: review.summary, yearSummary: review.yearSummary, draft: review.draft });
+                if (operation.kind === 'submit_preview') {
+                    const inspection = await rsGeClient.inspectSmallBusinessSubmission(preview);
+                    if (!inspection?.ready) throw new Error('RS.GE не подтвердил готовность черновика к отправке.');
+                    if (Buffer.isBuffer(inspection.screenshotBuffer)) {
+                        operation.resultImage = inspection.screenshotBuffer;
+                    }
+                    update(operation, {
+                        status: 'completed',
+                        preview: { period: preview.period, fields: preview.fields,
+                            sourceStatus: preview.sourceStatus, warnings: [] },
+                        result: { ready: true, status: review.draft.status, period: preview.period }
+                    });
+                    return;
+                }
                 const fingerprint = operation.kind === 'draft'
                     ? getDeclarationPreviewFingerprint(preview)
                     : getSubmissionPreviewFingerprint(preview);
@@ -222,7 +236,7 @@ function createOperationManager({
     }
 
     function start({ sessionId, year, month, kind = 'check' }) {
-        if (!['check', 'draft', 'submit'].includes(kind)) throw new Error('Неизвестное действие');
+        if (!['check', 'draft', 'submit_preview', 'submit'].includes(kind)) throw new Error('Неизвестное действие');
         if (kind === 'submit' && !submissionEnabled) {
             const error = new Error('Финальная отправка пока отключена.');
             error.code = 'SUBMISSION_DISABLED';

@@ -16,6 +16,9 @@ function createRsGeBrowserClient(page) {
         ),
         submitSmallBusinessDeclaration: (preview, options) => (
             playwright.submitSmallBusinessDeclaration(page, preview, options)
+        ),
+        inspectSmallBusinessSubmission: (preview, options) => (
+            playwright.inspectSmallBusinessSubmission(page, preview, options)
         )
     });
 }

@@ -8,35 +8,8 @@ function contractError(message, code = 'RSGE_PAGE_CONTRACT_CHANGED', cause) {
     return error;
 }
 
-async function firstVisible(candidates) {
-    for (const candidate of candidates) {
-        if (await candidate.first().isVisible().catch(() => false)) return candidate.first();
-    }
-    return null;
-}
-
-async function waitForSubmitOutcome(page, timeout) {
-    await page.waitForFunction(() => {
-        const visible = (element) => {
-            if (!element) return false;
-            const style = getComputedStyle(element);
-            return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0;
-        };
-        const sent = Array.from(document.querySelectorAll('#control_0_g3g td')).some((cell) => (
-            visible(cell) && /გაგზავნილ|გადაგზავნილ|sent/i.test(cell.innerText)
-        ));
-        const confirmation = Array.from(document.querySelectorAll(
-            '.window_panel button, .window_panel input[type="button"], [role="dialog"] button'
-        )).some((control) => (
-            visible(control) && /^(?:დიახ|yes|confirm|დადასტურება)$/i.test(
-                String(control.innerText || control.value || '').trim()
-            )
-        ));
-        return sent || confirmation;
-    }, undefined, { timeout });
-}
-
-async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {
+// Opens the result tab and verifies the send control without clicking it.
+async function inspectSmallBusinessSubmissionPage(page, preview, options = {}) {
     const timeout = options.timeout || 10000;
     const periodInput = page.locator('#control_0_m input.d_value');
     await periodInput.waitFor({ state: 'attached', timeout }).catch(() => {
@@ -45,43 +18,68 @@ async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {
     const selectedPeriod = await periodInput.inputValue();
     if (selectedPeriod !== preview.period) {
         const error = new Error(
-            `RS.GE opened period ${selectedPeriod || 'unknown'}, expected ${preview.period}. ` +
-            'Submission is blocked.'
+            `RS.GE opened period ${selectedPeriod || 'unknown'}, expected ${preview.period}. Submission is blocked.`
         );
         error.code = 'RSGE_UNEXPECTED_PERIOD';
         throw error;
     }
 
     const draftWindow = page.locator('.window_panel:visible').filter({
-        has: page.locator('input[id$="_20"].decl_input_tb')
+        has: page.locator('input[id$="_20"]')
     }).last();
     await draftWindow.waitFor({ state: 'visible', timeout }).catch(() => {
         throw contractError('saved declaration window was not open before submit');
     });
-    const actualFields = await readEditorFields(draftWindow);
-    if (!fieldsMatch(actualFields, preview.fields)) {
-        const error = new Error(
-            'RS.GE declaration values changed after confirmation. Submission is blocked.'
-        );
+    if (!fieldsMatch(await readEditorFields(draftWindow), preview.fields)) {
+        const error = new Error('RS.GE declaration values changed after preview. Submission is blocked.');
         error.code = 'RSGE_SUBMISSION_VALUES_MISMATCH';
         throw error;
     }
 
-    const submitButton = await firstVisible([
-        draftWindow.getByRole('button', { name: /^(?:გაგზავნა|submit(?: declaration)?|send)$/i }),
-        draftWindow.getByRole('link', { name: /^(?:გაგზავნა|submit(?: declaration)?|send)$/i }),
-        draftWindow.getByRole('cell', { name: /^(?:გაგზავნა|submit(?: declaration)?|send)$/i }),
-        draftWindow.locator('[data-action="submit-declaration"]'),
-        draftWindow.locator('input[type="button"][value="გაგზავნა"]')
-    ]);
-    if (!submitButton) throw contractError('unambiguous final-submit control was not found');
+    const notice = page.locator('.ui-dialog:visible').filter({ hasText: /გაფრთხილება!/ }).last();
+    if (await notice.isVisible().catch(() => false)) {
+        await notice.locator('.ui-dialog-titlebar-close').click();
+    }
 
-    const preSubmitScreenshotBuffer = await draftWindow.screenshot();
+    const resultTab = draftWindow.locator('li.ks_tab.result_tab');
+    if (!/active_tab/.test(await resultTab.getAttribute('class') || '')) {
+        const next = draftWindow.locator('li.next:visible');
+        if (await next.count() !== 1 || /btn_disable/.test(await next.getAttribute('class') || '')) {
+            throw contractError('result-tab navigation was not available');
+        }
+        await next.click();
+    }
+    await resultTab.waitFor({ state: 'visible', timeout }).catch(() => {
+        throw contractError('declaration result tab did not open');
+    });
+    if (!/active_tab/.test(await resultTab.getAttribute('class') || '')) {
+        throw contractError('declaration result tab did not become active');
+    }
+
+    const send = draftWindow.locator('li.send:visible');
+    if (await send.count() !== 1 ||
+        (await send.innerText()).trim() !== 'გადაგზავნა' ||
+        /btn_disable/.test(await send.getAttribute('class') || '')) {
+        throw contractError('unambiguous enabled final-send control was not found');
+    }
+    // The portal may recalculate values while switching tabs.
+    if (!fieldsMatch(await readEditorFields(draftWindow), preview.fields)) {
+        const error = new Error('RS.GE declaration values changed on the result tab. Submission is blocked.');
+        error.code = 'RSGE_SUBMISSION_VALUES_MISMATCH';
+        throw error;
+    }
+    return { ready: true, screenshotBuffer: await draftWindow.screenshot(), send };
+}
+
+async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {
+    const timeout = options.timeout || 10000;
+    const inspected = await inspectSmallBusinessSubmissionPage(page, preview, { timeout });
     let submissionInitiated = false;
     let dialogFailure = null;
+    let confirmationSeen = false;
     const dialogHandler = async (dialog) => {
-        const message = dialog.message();
-        if (dialog.type() === 'confirm' && /გაგზავნ|submit|send|declaration/i.test(message)) {
+        if (dialog.type() === 'confirm' && /გსურთ დეკლარაციის გადაგზავნა/.test(dialog.message())) {
+            confirmationSeen = true;
             await dialog.accept();
             return;
         }
@@ -92,17 +90,9 @@ async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {
 
     try {
         submissionInitiated = true;
-        await submitButton.click();
-        await waitForSubmitOutcome(page, timeout);
+        await inspected.send.click();
         if (dialogFailure) throw dialogFailure;
-
-        const confirmationButton = await firstVisible([
-            page.locator('.window_panel:visible').getByRole('button', { name: /^(?:დიახ|yes|confirm|დადასტურება)$/i }),
-            page.locator('[role="dialog"]:visible').getByRole('button', { name: /^(?:დიახ|yes|confirm)$/i }),
-            page.locator('.window_panel:visible [data-action="confirm-submit"]')
-        ]);
-        if (confirmationButton) await confirmationButton.click();
-
+        if (!confirmationSeen) throw contractError('expected final-send confirmation was not shown');
         await page.waitForFunction(() => (
             Array.from(document.querySelectorAll('#control_0_g3g td')).some((cell) => (
                 cell.getClientRects().length > 0 &&
@@ -115,13 +105,12 @@ async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {
             throw contractError('portal did not expose a Sent declaration after submit');
         }
         const pdfBuffer = await page.pdf({ format: 'A4', printBackground: true });
-        return { ...declaration, preSubmitScreenshotBuffer, pdfBuffer };
+        return { ...declaration, preSubmitScreenshotBuffer: inspected.screenshotBuffer, pdfBuffer };
     } catch (cause) {
-        if (submissionInitiated && cause.code !== 'RSGE_SUBMISSION_VALUES_MISMATCH') {
+        if (submissionInitiated) {
             throw contractError(
                 'submission was initiated but its final status could not be proven; do not retry automatically',
-                'RSGE_SUBMISSION_OUTCOME_UNKNOWN',
-                cause
+                'RSGE_SUBMISSION_OUTCOME_UNKNOWN', cause
             );
         }
         throw cause;
@@ -130,4 +119,4 @@ async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {
     }
 }
 
-module.exports = { submitSmallBusinessDeclarationPage };
+module.exports = { inspectSmallBusinessSubmissionPage, submitSmallBusinessDeclarationPage };
