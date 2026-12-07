@@ -113,6 +113,91 @@ test('submits only an unchanged confirmed draft and saves evidence', async () =>
     assert.ok(auditLog.events.every(({ risk }) => risk === ACTION_RISKS.IRREVERSIBLE));
 });
 
+test('recovers a portal Sent result after an ambiguous click using read-only verification', async () => {
+    const data = scenario();
+    const preview = buildDeclarationSubmissionPreview({ year: 2026, month: 10, ...data });
+    const auditLog = createMemoryAuditLog();
+    let submitCalls = 0;
+    let verificationCalls = 0;
+    let evidenceCalls = 0;
+    let filedCalls = 0;
+    const result = await executeModuleAction(smallBusinessModule, 'submit-declaration', {
+        recordsRepository: {
+            getMonthlySummary: async () => data.summary,
+            getYearlySummary: async () => data.yearSummary,
+            markDeclarationFiled: async ({ portalStatus, portalFields }) => {
+                filedCalls += 1;
+                assert.equal(portalStatus, 'Sent');
+                assert.equal(portalFields[26], 20.01);
+                return { updatedRows: 2 };
+            }
+        },
+        rsGeClient: {
+            openExistingSmallBusinessDraft: async () => data.draft,
+            submitSmallBusinessDeclaration: async () => {
+                submitCalls += 1;
+                const error = new Error('Portal outcome unknown after click');
+                error.code = 'RSGE_SUBMISSION_OUTCOME_UNKNOWN';
+                throw error;
+            },
+            verifySubmittedSmallBusinessDeclaration: async () => {
+                verificationCalls += 1;
+                return { ...data.draft, status: 'Sent', screenshotBuffer: Buffer.from('sent'),
+                    pdfBuffer: Buffer.from('pdf') };
+            }
+        },
+        year: 2026, month: 10,
+        previewFingerprint: getSubmissionPreviewFingerprint(preview),
+        submissionEnabled: true,
+        evidenceStore: { async saveDeclarationSubmission() {
+            evidenceCalls += 1;
+            return { artifacts: [] };
+        } },
+        auditLog
+    }, executionFor(preview));
+
+    assert.equal(result.submitted, true);
+    assert.equal(result.recoveredAfterUnknown, true);
+    assert.equal(result.declaration.status, 'Sent');
+    assert.equal(submitCalls, 1);
+    assert.equal(verificationCalls, 1);
+    assert.equal(evidenceCalls, 1);
+    assert.equal(filedCalls, 1);
+    assert.equal(result.ledgerSync.updatedRows, 2);
+    assert.deepEqual(auditLog.events.map(({ status }) => status),
+        ['started', 'completed-after-read-only-verification']);
+});
+
+test('does not retry an ambiguous submit when read-only verification still shows a draft', async () => {
+    const data = scenario();
+    const preview = buildDeclarationSubmissionPreview({ year: 2026, month: 10, ...data });
+    let submitCalls = 0;
+    let evidenceCalls = 0;
+    await assert.rejects(executeModuleAction(smallBusinessModule, 'submit-declaration', {
+        recordsRepository: {
+            getMonthlySummary: async () => data.summary,
+            getYearlySummary: async () => data.yearSummary
+        },
+        rsGeClient: {
+            openExistingSmallBusinessDraft: async () => data.draft,
+            submitSmallBusinessDeclaration: async () => {
+                submitCalls += 1;
+                const error = new Error('Portal outcome unknown after click');
+                error.code = 'RSGE_SUBMISSION_OUTCOME_UNKNOWN';
+                throw error;
+            },
+            verifySubmittedSmallBusinessDeclaration: async () => data.draft
+        },
+        year: 2026, month: 10,
+        previewFingerprint: getSubmissionPreviewFingerprint(preview),
+        submissionEnabled: true,
+        evidenceStore: { async saveDeclarationSubmission() { evidenceCalls += 1; } },
+        auditLog: createMemoryAuditLog()
+    }, executionFor(preview)), ({ code }) => code === 'RSGE_SUBMISSION_OUTCOME_UNKNOWN');
+    assert.equal(submitCalls, 1);
+    assert.equal(evidenceCalls, 0);
+});
+
 test('blocks final submission by configuration before reading external data', async () => {
     const auditLog = createMemoryAuditLog();
     let repositoryCalls = 0;

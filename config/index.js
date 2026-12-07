@@ -111,12 +111,9 @@ function assertConfig(config, scopes) {
     if (requested.has('storage') && !['sqlite', 'sheets'].includes(config.storage.driver)) {
         missing.push('STORAGE_DRIVER (sqlite или sheets)');
     }
-    if (
-        requested.has('submission') &&
-        config.rsGe.enableSubmission &&
-        !config.rsGe.evidenceEncryptionKey
-    ) {
-        missing.push('RSGE_EVIDENCE_KEY');
+    if (requested.has('submission') && config.rsGe.enableSubmission &&
+        Buffer.from(String(config.rsGe.evidenceEncryptionKey || '').trim(), 'base64').length !== 32) {
+        missing.push('RSGE_EVIDENCE_KEY (32 байта в base64)');
     }
 
     if (missing.length) {

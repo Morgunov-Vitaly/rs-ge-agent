@@ -227,7 +227,8 @@ function createOperationManager({
                     result: operation.kind === 'draft'
                         ? { created: result.created, updated: result.updated,
                             status: result.draft.status, period: preview.period }
-                        : { submitted: result.submitted, status: result.declaration.status, period: preview.period }
+                        : { submitted: result.submitted, status: result.declaration.status,
+                            period: preview.period, ledgerSyncError: result.ledgerSync?.errorCode || '' }
                 });
             }
         } catch (error) {

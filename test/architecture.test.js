@@ -47,6 +47,11 @@ test('configuration is structured and validated by scope', () => {
         () => assertConfig(unsafeSubmission, ['submission']),
         /RSGE_EVIDENCE_KEY/
     );
+    const malformedSubmission = loadConfig({
+        RSGE_ENABLE_SUBMISSION: 'true',
+        RSGE_EVIDENCE_KEY: Buffer.alloc(19, 1).toString('base64')
+    });
+    assert.throws(() => assertConfig(malformedSubmission, ['submission']), /32 байта/);
     const safeSubmission = loadConfig({
         RSGE_ENABLE_SUBMISSION: 'true',
         RSGE_EVIDENCE_KEY: Buffer.alloc(32, 1).toString('base64')

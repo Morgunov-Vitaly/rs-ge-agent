@@ -47,6 +47,31 @@ test('SQLite stores, edits and soft-deletes an income with stable ID and version
     assert.equal((await repository.getMonthlySummary(2026, 11)).recordsCount, 0);
 });
 
+test('SQLite marks only a verified Sent period as filed and locks its income', async (t) => {
+    const { repository } = database(t);
+    const november = await repository.addIncomeRecord(income());
+    const december = await repository.addIncomeRecord(income({ date: '2026-12-19' }));
+    const before = await repository.getRecord(november.id);
+    await assert.rejects(repository.markDeclarationFiled({
+        year: 2026, month: 11, portalStatus: 'Сохранен', portalFields: { 20: 270, 26: 2.7 }
+    }), { code: 'DECLARATION_STATUS_UNVERIFIED' });
+    await assert.rejects(repository.markDeclarationFiled({
+        year: 2026, month: 11, portalStatus: 'Sent', portalFields: { 20: 270, 26: 99 }
+    }), { code: 'DECLARATION_STATUS_VALUES_MISMATCH' });
+    assert.equal((await repository.getMonthlySummary(2026, 11)).isFiled, false);
+    const first = await repository.markDeclarationFiled({
+        year: 2026, month: 11, portalStatus: 'Sent', portalFields: { 20: 270, 26: 2.7 }
+    });
+    assert.equal(first.updatedRows, 1);
+    assert.equal((await repository.getMonthlySummary(2026, 11)).isFiled, true);
+    assert.equal((await repository.getRecord(november.id)).version, before.version + 1);
+    assert.equal((await repository.getRecord(december.id)).status, 'Ожидает подачи');
+    const replay = await repository.markDeclarationFiled({
+        year: 2026, month: 11, portalStatus: 'Sent', portalFields: { 20: 270, 26: 2.7 }
+    });
+    assert.equal(replay.updatedRows, 0);
+});
+
 test('SQLite imports sheet rows and keeps reconciliation IDs stable', async (t) => {
     const { repository, dir } = database(t);
     const rows = [

@@ -29,6 +29,7 @@ async function main() {
     assertConfig(config, ['storage']);
     if (config.telegram.enabled) assertConfig(config, ['telegram']);
     if (config.web.enabled) assertConfig(config, ['web']);
+    if (config.rsGe.enableSubmission) assertConfig(config, ['submission']);
     if (!config.telegram.enabled && !config.web.enabled) {
         throw new Error('Включите TELEGRAM_ENABLED или WEB_ENABLED');
     }

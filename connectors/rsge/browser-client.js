@@ -17,6 +17,12 @@ function createRsGeBrowserClient(page) {
         submitSmallBusinessDeclaration: (preview, options) => (
             playwright.submitSmallBusinessDeclaration(page, preview, options)
         ),
+        verifySubmittedSmallBusinessDeclaration: async (year, month) => {
+            const declaration = await playwright.openExistingSmallBusinessDraft(page, year, month);
+            return declaration.exists
+                ? { ...declaration, pdfBuffer: await page.pdf({ format: 'A4', printBackground: true }) }
+                : declaration;
+        },
         inspectSmallBusinessSubmission: (preview, options) => (
             playwright.inspectSmallBusinessSubmission(page, preview, options)
         )

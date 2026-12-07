@@ -352,6 +352,36 @@ function createSqliteIncomeRepository({ filePath = config.storage.sqlitePath, no
         };
     }
 
+    const markDeclarationFiled = db.transaction(({ year, month, portalStatus, portalFields }) => {
+        if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 ||
+            !/sent|გაგზავნილ|გადაგზავნილ/i.test(String(portalStatus || ''))) {
+            throw storageError('Нет подтвержденного статуса Sent за период.', 'DECLARATION_STATUS_UNVERIFIED');
+        }
+        const summary = monthlySummary(year, month);
+        const portalIncome = Number(portalFields?.[20]);
+        const portalTax = Number(portalFields?.[26]);
+        if (!Number.isFinite(portalIncome) || !Number.isFinite(portalTax) ||
+            Math.abs(portalIncome - summary.totalIncomeGel) > 0.02 ||
+            Math.abs(portalTax - summary.totalTaxGel) > 0.02) {
+            throw storageError('Суммы RS.GE не совпадают с журналом; статус не изменён.',
+                'DECLARATION_STATUS_VALUES_MISMATCH');
+        }
+        const at = timestamp();
+        let updatedRows = 0;
+        for (const record of summary.records) {
+            if (['sent', 'подана', 'გაგზავნილი'].includes(record.status.trim().toLocaleLowerCase('ru-RU'))) {
+                continue;
+            }
+            db.prepare('UPDATE income_entries SET status=? WHERE record_id=?').run('Sent', record.id);
+            db.prepare('UPDATE ledger_records SET version=version+1, updated_at=? WHERE id=?')
+                .run(at, record.id);
+            insertEvent.run(record.id, 'declaration_filed', JSON.stringify(record),
+                JSON.stringify(getRecordSync(record.id)), at);
+            updatedRows += 1;
+        }
+        return { updatedRows, period: `${String(month).padStart(2, '0')}.${year}` };
+    });
+
     function yearlySummary(year, throughMonth = 12) {
         const records = getAllRecordsSync().filter((record) => {
             const period = parseRecordPeriod(record.date);
@@ -386,6 +416,7 @@ function createSqliteIncomeRepository({ filePath = config.storage.sqlitePath, no
         getRecord: async (id) => getRecordSync(id),
         getMonthlySummary: async (year, month) => monthlySummary(year, month),
         getYearlySummary: async (year, throughMonth) => yearlySummary(year, throughMonth),
+        markDeclarationFiled: async (verification) => markDeclarationFiled(verification),
         addIncomeRecord: async (record) => addIncome(record),
         addIncomeRecords: async (records) => addIncomeBatch(records),
         updateIncomeRecord: async (input) => updateIncome(input),

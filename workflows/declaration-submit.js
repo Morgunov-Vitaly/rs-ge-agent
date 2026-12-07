@@ -69,6 +69,19 @@ function createSubmissionIdempotencyKey(preview) {
         getSubmissionPreviewFingerprint(preview).slice(0, 20);
 }
 
+async function syncFiledLedger(recordsRepository, year, month, declaration) {
+    if (typeof recordsRepository.markDeclarationFiled !== 'function') return { supported: false };
+    try {
+        const result = await recordsRepository.markDeclarationFiled({
+            year, month, portalStatus: declaration.status, portalFields: declaration.fields
+        });
+        return { supported: true, updatedRows: result.updatedRows };
+    } catch (error) {
+        // A portal Sent status remains final even if the local ledger cannot be updated.
+        return { supported: true, errorCode: error.code || error.name || 'UNKNOWN' };
+    }
+}
+
 async function executeDeclarationSubmission(input, execution = {}) {
     const {
         recordsRepository,
@@ -124,19 +137,37 @@ async function executeDeclarationSubmission(input, execution = {}) {
         }
 
         if (isSentStatus(existing.status)) {
+            const ledgerSync = await syncFiledLedger(recordsRepository, year, month, existing);
             await auditLog.record({
                 action: SUBMIT_DECLARATION_ACTION,
                 risk: ACTION_RISKS.IRREVERSIBLE,
                 status: 'idempotent-replay',
                 durationMs: Date.now() - startedAt,
-                metadata: { year, month, idempotencyKey }
+                metadata: { year, month, idempotencyKey, ledgerSync }
             });
-            return { submitted: false, alreadySent: true, preview, declaration: existing };
+            return { submitted: false, alreadySent: true, preview, declaration: existing, ledgerSync };
         }
 
-        const declaration = await rsGeClient.submitSmallBusinessDeclaration(preview, {
-            idempotencyKey
-        });
+        let declaration;
+        let recoveredAfterUnknown = false;
+        try {
+            declaration = await rsGeClient.submitSmallBusinessDeclaration(preview, { idempotencyKey });
+        } catch (submissionError) {
+            if (submissionError.code !== 'RSGE_SUBMISSION_OUTCOME_UNKNOWN' ||
+                typeof rsGeClient.verifySubmittedSmallBusinessDeclaration !== 'function') {
+                throw submissionError;
+            }
+            // The portal may accept the declaration before its grid reflects Sent.
+            // Fresh navigation is read-only; never click the send control again.
+            try {
+                declaration = await rsGeClient.verifySubmittedSmallBusinessDeclaration(year, month);
+            } catch (verificationError) {
+                submissionError.verificationFailure = verificationError.code || verificationError.name;
+                throw submissionError;
+            }
+            if (!declaration?.exists || !isSentStatus(declaration.status)) throw submissionError;
+            recoveredAfterUnknown = true;
+        }
         if (!declaration?.exists || !isSentStatus(declaration.status)) {
             throw workflowError(
                 'Результат отправки неопределен. Не повторяйте операцию; сначала выполните read-only проверку.',
@@ -166,11 +197,14 @@ async function executeDeclarationSubmission(input, execution = {}) {
             );
         }
 
+        const ledgerSync = await syncFiledLedger(recordsRepository, year, month, declaration);
+
         try {
             await auditLog.record({
                 action: SUBMIT_DECLARATION_ACTION,
                 risk: ACTION_RISKS.IRREVERSIBLE,
-                status: 'completed',
+                status: ledgerSync.errorCode ? 'completed-ledger-sync-failed'
+                    : recoveredAfterUnknown ? 'completed-after-read-only-verification' : 'completed',
                 durationMs: Date.now() - startedAt,
                 metadata: {
                     year,
@@ -178,6 +212,7 @@ async function executeDeclarationSubmission(input, execution = {}) {
                     idempotencyKey,
                     incomeGel: preview.fields[20],
                     taxGel: preview.fields[26],
+                    ledgerSync,
                     evidence: evidence.artifacts.map(({ type, fileName, sha256, bytes }) => ({
                         type,
                         fileName,
@@ -193,7 +228,8 @@ async function executeDeclarationSubmission(input, execution = {}) {
                 cause
             );
         }
-        return { submitted: true, alreadySent: false, preview, declaration, evidence };
+        return { submitted: true, alreadySent: false, recoveredAfterUnknown,
+            preview, declaration, evidence, ledgerSync };
     } catch (error) {
         const status = error.code === 'RSGE_SUBMISSION_OUTCOME_UNKNOWN'
             ? 'outcome-unknown'
