@@ -255,6 +255,43 @@ test('web preflight checks a saved draft without enabling submission or writing'
     assert.doesNotMatch(html, /Отправить декларацию/);
 });
 
+test('web submission preview shows the portal tax row and legal notice before confirmation', async () => {
+    let writes = 0;
+    const fields = { 15: 100, 16: 1, 17: 100, 18: 0, 19: 0, 20: 100, 21: 0, 26: 1 };
+    const manager = createOperationManager({
+        loginToRsGe: async () => ({ page: {}, browser: { close: async () => undefined } }),
+        createRsGeClient: () => ({ inspectSmallBusinessSubmission: async () => ({
+            ready: true, screenshotBuffer: Buffer.from('result-tab'),
+            taxScreenshotBuffer: Buffer.from('tax-row'), portalWarning: 'construction-services'
+        }) }),
+        executeAccountCheck: async () => { throw new Error('wrong action'); },
+        executeDeclarationReviewAction: async () => ({
+            exists: true, draft: { exists: true, status: 'Сохранен', fields },
+            summary: { totalIncomeGel: 100, totalTaxGel: 1, recordsCount: 1 },
+            yearSummary: { totalIncomeGel: 100 }
+        }),
+        executeAction: async () => { writes += 1; },
+        recordsRepository: {}, submissionEnabled: true,
+        logger: { error() {}, warn() {} }
+    });
+    const started = manager.start({ sessionId: 'owner', year: 2026, month: 10, kind: 'submit' });
+    const pending = await waitFor(
+        () => manager.get({ id: started.id, sessionId: 'owner' }),
+        (operation) => operation.status === 'awaiting_confirmation'
+    );
+    assert.equal(pending.hasPreviewImage, true);
+    assert.equal(pending.hasTaxImage, true);
+    assert.equal(manager.getImage({ id: started.id, sessionId: 'owner', kind: 'tax' }).toString(), 'tax-row');
+    const html = operationView({ session: { csrfToken: 'test-csrf' }, operation: pending });
+    assert.match(html, /Графа 26 на RS.GE/);
+    assert.match(html, /общее предупреждение/);
+    assert.match(html, /Отправить декларацию/);
+    assert.equal(writes, 0);
+    assert.equal(manager.cancel({ id: started.id, sessionId: 'owner' }), true);
+    await waitFor(() => manager.get({ id: started.id, sessionId: 'owner' }),
+        (operation) => operation.status === 'failed');
+});
+
 test('cancelling web draft releases the browser without writing', async () => {
     let closed = false;
     let writes = 0;

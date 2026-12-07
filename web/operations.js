@@ -19,6 +19,7 @@ function publicOperation(operation) {
         updatedAt: operation.updatedAt,
         preview: operation.preview || null,
         hasPreviewImage: Buffer.isBuffer(operation.previewImage),
+        hasTaxImage: Buffer.isBuffer(operation.taxImage),
         hasResultImage: Buffer.isBuffer(operation.resultImage),
         result: operation.result || null,
         error: operation.error || null
@@ -151,10 +152,14 @@ function createOperationManager({
                     if (Buffer.isBuffer(inspection.screenshotBuffer)) {
                         operation.resultImage = inspection.screenshotBuffer;
                     }
+                    if (Buffer.isBuffer(inspection.taxScreenshotBuffer)) {
+                        operation.taxImage = inspection.taxScreenshotBuffer;
+                    }
                     update(operation, {
                         status: 'completed',
                         preview: { period: preview.period, fields: preview.fields,
-                            sourceStatus: preview.sourceStatus, warnings: [] },
+                            sourceStatus: preview.sourceStatus, warnings: [],
+                            portalWarning: inspection.portalWarning || '' },
                         result: { ready: true, status: review.draft.status, period: preview.period }
                     });
                     return;
@@ -174,8 +179,18 @@ function createOperationManager({
                         result: { created: false, updated: false, status: existingDraft.status, period: preview.period } });
                     return;
                 }
-                if (operation.kind === 'submit' && Buffer.isBuffer(review.draft?.screenshotBuffer)) {
-                    operation.previewImage = review.draft.screenshotBuffer;
+                let submissionInspection;
+                if (operation.kind === 'submit') {
+                    submissionInspection = await rsGeClient.inspectSmallBusinessSubmission(preview);
+                    if (!submissionInspection?.ready) {
+                        throw new Error('RS.GE не подтвердил готовность черновика к отправке.');
+                    }
+                    if (Buffer.isBuffer(submissionInspection.screenshotBuffer)) {
+                        operation.previewImage = submissionInspection.screenshotBuffer;
+                    }
+                    if (Buffer.isBuffer(submissionInspection.taxScreenshotBuffer)) {
+                        operation.taxImage = submissionInspection.taxScreenshotBuffer;
+                    }
                 }
                 const warnings = [...(preview.warnings || [])];
                 if (existingDraft) {
@@ -188,7 +203,8 @@ function createOperationManager({
                         fields: preview.fields,
                         warnings,
                         existingFields: existingDraft?.fields || null,
-                        sourceStatus: preview.sourceStatus || ''
+                        sourceStatus: preview.sourceStatus || '',
+                        portalWarning: submissionInspection?.portalWarning || ''
                     }
                 });
                 await waitForConfirmation(operation);
@@ -306,6 +322,9 @@ function createOperationManager({
         const operation = getForSession(id, sessionId);
         if (!operation) return null;
         if (kind === 'preview' && operation.status === 'awaiting_confirmation') return operation.previewImage || null;
+        if (kind === 'tax' && ['awaiting_confirmation', 'completed'].includes(operation.status)) {
+            return operation.taxImage || null;
+        }
         if (kind === 'result' && operation.status === 'completed') return operation.resultImage || null;
         return null;
     }

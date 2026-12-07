@@ -37,7 +37,13 @@ async function inspectSmallBusinessSubmissionPage(page, preview, options = {}) {
     }
 
     const notice = page.locator('.ui-dialog:visible').filter({ hasText: /გაფრთხილება!/ }).last();
+    let portalWarning = '';
     if (await notice.isVisible().catch(() => false)) {
+        const noticeText = await notice.innerText();
+        if (!/სამშენებლო მომსახურებას/.test(noticeText)) {
+            throw contractError('unrecognized RS.GE warning before submit');
+        }
+        portalWarning = 'construction-services';
         await notice.locator('.ui-dialog-titlebar-close').click();
     }
 
@@ -68,7 +74,11 @@ async function inspectSmallBusinessSubmissionPage(page, preview, options = {}) {
         error.code = 'RSGE_SUBMISSION_VALUES_MISMATCH';
         throw error;
     }
-    return { ready: true, screenshotBuffer: await draftWindow.screenshot(), send };
+    const screenshotBuffer = await draftWindow.screenshot();
+    const taxField = draftWindow.locator('input[id$="_26"]');
+    const taxRow = taxField.locator('xpath=ancestor::tr[1]');
+    const taxScreenshotBuffer = await (await taxRow.count() === 1 ? taxRow : taxField).screenshot();
+    return { ready: true, screenshotBuffer, taxScreenshotBuffer, portalWarning, send };
 }
 
 async function submitSmallBusinessDeclarationPage(page, preview, options = {}) {

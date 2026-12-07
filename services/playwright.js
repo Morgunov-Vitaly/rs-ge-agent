@@ -460,8 +460,9 @@ async function submitSmallBusinessDeclaration(page, preview, options = {}) {
 }
 
 async function inspectSmallBusinessSubmission(page, preview, options = {}) {
-    const { ready, screenshotBuffer } = await inspectSmallBusinessSubmissionPage(page, preview, options);
-    return { ready, screenshotBuffer };
+    const { ready, screenshotBuffer, taxScreenshotBuffer, portalWarning } =
+        await inspectSmallBusinessSubmissionPage(page, preview, options);
+    return { ready, screenshotBuffer, taxScreenshotBuffer, portalWarning };
 }
 
 function formatIsoDate(year, month, day) {

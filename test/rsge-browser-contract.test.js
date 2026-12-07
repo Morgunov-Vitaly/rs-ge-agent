@@ -170,6 +170,7 @@ test('submission preflight opens result tab without sending', async () => {
         });
         assert.equal(inspection.ready, true);
         assert.ok(Buffer.isBuffer(inspection.screenshotBuffer));
+        assert.ok(Buffer.isBuffer(inspection.taxScreenshotBuffer));
         assert.equal(await page.evaluate(() => window.__nextClicks), 1);
         assert.equal(await page.evaluate(() => window.__submitClicks), 0);
         assert.equal(await page.evaluate(() => window.__submitted), false);
