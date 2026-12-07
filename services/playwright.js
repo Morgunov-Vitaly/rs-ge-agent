@@ -45,11 +45,34 @@ function parseDeclarationGridCount(payload) {
             ? JSON.parse(payload.d)
             : payload;
         const countValue = decoded?.sums?.find((item) => item?.COUNT !== undefined)?.COUNT;
+        if (countValue === null || countValue === undefined || countValue === '') return null;
         const count = Number(countValue);
         return Number.isFinite(count) && count >= 0 ? count : null;
     } catch {
         return null;
     }
+}
+
+function matchesSmallBusinessGridResponse(response, expectedPeriod) {
+    const period = /^(\d{2})\.(\d{4})$/.exec(expectedPeriod);
+    if (!period) return false;
+
+    const url = new URL(response.url());
+    if (url.hostname !== 'decl.rs.ge' ||
+        !url.pathname.endsWith('/sys_service.asmx/get_grid_s_data') ||
+        response.request().method() !== 'POST' ||
+        response.status() !== 200) return false;
+
+    // Several grids send the same AJAX request while this page loads. Match
+    // the small-business grid and its period, not a neighbouring grid's COUNT.
+    const body = response.request().postData() || '';
+    const gridId = /['"]grid_id['"]\s*:\s*['"]?(\d+)/.exec(body)?.[1];
+    const periodFilter = /\{[^{}]*['"]x_name['"]\s*:\s*['"]sag_periodi['"][^{}]*\}/.exec(body)?.[0];
+    const taxFilter = /\{[^{}]*['"]x_name['"]\s*:\s*['"]gad_kod['"][^{}]*\}/.exec(body)?.[0];
+    const periodKey = `${period[2]}${period[1]}`;
+    return gridId === '3' && Boolean(periodFilter && taxFilter &&
+        new RegExp(`['"]value['"]\\s*:\\s*['"]${periodKey}['"]`).test(periodFilter) &&
+        /['"]value['"]\s*:\s*['"]58['"]/.test(taxFilter));
 }
 
 if (!fs.existsSync(SCREENSHOTS_DIR)) {
@@ -296,19 +319,19 @@ async function openSmallBusinessDeclarations(page, expectedPeriod) {
     // Список деклараций загружается отдельным AJAX-запросом уже после click.
     // Проверка grid сразу после клика иногда видит только скрытую template-row
     // и ошибочно сообщает, что декларации нет. Ждем завершения именно grid data.
-    const gridResponse = page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return url.hostname === 'decl.rs.ge' &&
-            url.pathname.endsWith('/sys_service.asmx/get_grid_s_data') &&
-            response.request().method() === 'POST' &&
-            response.status() === 200;
-    }, { timeout: 30000 });
+    const gridResponse = page.waitForResponse(
+        (response) => matchesSmallBusinessGridResponse(response, expectedPeriod),
+        { timeout: 30000 }
+    );
     await page.getByRole('cell', { name: SMALL_BUSINESS_TAX_NAME }).click();
     try {
         const response = await gridResponse;
         const declarationCount = parseDeclarationGridCount(
             await response.json().catch(() => null)
         );
+        if (declarationCount === null) {
+            throw new Error('RS.GE declaration grid response has no valid COUNT');
+        }
         await page.locator('#control_0_g3g').waitFor({ state: 'attached', timeout: 10000 });
         await page.waitForFunction(() => {
             const grid = document.querySelector('#control_0_g3g');
@@ -322,9 +345,12 @@ async function openSmallBusinessDeclarations(page, expectedPeriod) {
             await page.locator('#control_0_g3g img[src$="view.png"]:visible')
                 .first()
                 .waitFor({ state: 'visible', timeout: 10000 });
-        } else if (declarationCount === null) {
-            // Backward-compatible fallback if RS.GE changes the response shape.
-            await page.waitForTimeout(500);
+        } else {
+            await page.waitForFunction(() => {
+                const grid = document.querySelector('#control_0_g3g');
+                return grid && !Array.from(grid.querySelectorAll('img[src$="view.png"]'))
+                    .some((image) => image.getClientRects().length > 0);
+            }, undefined, { timeout: 10000 });
         }
     } catch (cause) {
         const error = new Error('RS.GE page contract changed: declaration grid did not finish loading');
@@ -638,6 +664,7 @@ module.exports = {
     parsePaymentOrderDate,
     parsePayerCardRows,
     parseDeclarationGridCount,
+    matchesSmallBusinessGridResponse,
     refreshPayerCardData,
     triggerPayerCardRefresh,
     launchBrowser,

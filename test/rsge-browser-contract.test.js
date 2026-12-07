@@ -14,6 +14,7 @@ const {
     ACCOUNTING_URL,
     acknowledgePayerCardNotice,
     launchBrowser,
+    matchesSmallBusinessGridResponse,
     parseDeclarationGridCount,
     parsePayerCardRows,
     refreshPayerCardData,
@@ -31,7 +32,28 @@ test('opens the payer-card tab directly instead of relying on a legacy tab click
 test('reads the expected declaration count from the RS.GE grid response', () => {
     assert.equal(parseDeclarationGridCount({ d: '{"sums":[{"COUNT":1}]}' }), 1);
     assert.equal(parseDeclarationGridCount({ d: '{"sums":[{"COUNT":0}]}' }), 0);
+    assert.equal(parseDeclarationGridCount({ d: '{"sums":[{"COUNT":null}]}' }), null);
     assert.equal(parseDeclarationGridCount({ d: 'unexpected' }), null);
+});
+
+test('matches only the selected small-business declaration grid response', () => {
+    const response = (gridId, period, status = 200, taxCode = '58') => ({
+        url: () => 'https://decl.rs.ge/sys_service.asmx/get_grid_s_data',
+        status: () => status,
+        request: () => ({
+            method: () => 'POST',
+            postData: () => `{'grid_id': ${gridId}, 'filters': [` +
+                `{'x_name':'gad_kod','value':'${taxCode}'},` +
+                `{'x_name':'sag_periodi','value':'${period}'}]}`
+        })
+    });
+
+    assert.equal(matchesSmallBusinessGridResponse(response(2, '202611'), '11.2026'), false);
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202610'), '11.2026'), false);
+    assert.equal(matchesSmallBusinessGridResponse(response(35, '202611'), '11.2026'), false);
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202611', 200, '57'), '11.2026'), false);
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202611', 500), '11.2026'), false);
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202611'), '11.2026'), true);
 });
 
 async function withFixture(name, callback) {
