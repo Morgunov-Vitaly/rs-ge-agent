@@ -165,9 +165,13 @@ function cancelDraftConfirmation(chatId, error) {
     return settleDraftConfirmation(chatId, pending.token, error);
 }
 
-function formatDeclarationPreview(preview) {
+function formatDeclarationPreview(preview, existingDraft = null) {
     const warningText = preview.warnings.length
         ? `\n\n⚠️ ${preview.warnings.join('\n⚠️ ')}`
+        : '';
+    const currentText = existingDraft
+        ? `\n\nСейчас на RS.GE: графа 20 — ${existingDraft.fields[20].toFixed(2)} GEL, ` +
+            `графа 26 — ${existingDraft.fields[26].toFixed(2)} GEL.`
         : '';
     return (
         `🧾 PREVIEW черновика за ${preview.period}\n\n` +
@@ -178,12 +182,15 @@ function formatDeclarationPreview(preview) {
         `Графы 18, 19, 21: 0.00 GEL\n` +
         `Графа 20 — безналичный доход: ${preview.fields[20].toFixed(2)} GEL\n` +
         `Графа 26 — налог: ${preview.fields[26].toFixed(2)} GEL` +
+        currentText +
         warningText +
-        '\n\nПодтверждение только создаст и сохранит черновик. Декларация НЕ будет отправлена.'
+        (existingDraft
+            ? '\n\nПодтверждение обновит сохраненный черновик. Декларация НЕ будет отправлена.'
+            : '\n\nПодтверждение только создаст и сохранит черновик. Декларация НЕ будет отправлена.')
     );
 }
 
-async function requestDraftConfirmation(ctx, preview) {
+async function requestDraftConfirmation(ctx, preview, existingDraft = null) {
     if (sessionState.draftConfirmation) {
         throw createFlowError(
             'Уже ожидается подтверждение другой операции.',
@@ -213,9 +220,9 @@ async function requestDraftConfirmation(ctx, preview) {
 
     try {
         await ctx.reply(
-            formatDeclarationPreview(preview),
+            formatDeclarationPreview(preview, existingDraft),
             Markup.inlineKeyboard([
-                [Markup.button.callback('🟢 Создать и сохранить черновик', `draft_confirm:${token}`)],
+                [Markup.button.callback(existingDraft ? '🟢 Обновить черновик' : '🟢 Создать и сохранить черновик', `draft_confirm:${token}`)],
                 [Markup.button.callback('🔴 Отмена', `draft_cancel:${token}`)]
             ])
         );
@@ -411,7 +418,9 @@ async function runFillFlow(ctx) {
         });
         const { summary, yearSummary, draft, comparison: draftComparison } = review;
 
-        if (!review.exists) {
+        const updateExisting = review.exists && !draftComparison.valuesMatch &&
+            draft.status === 'Сохранен';
+        if (!review.exists || updateExisting) {
             const preview = buildDeclarationDraftPreview({
                 year: reportYear,
                 month: reportMonth,
@@ -421,7 +430,7 @@ async function runFillFlow(ctx) {
             const previewFingerprint = getDeclarationPreviewFingerprint(preview);
             const idempotencyKey = createDraftIdempotencyKey(preview);
 
-            await requestDraftConfirmation(ctx, preview);
+            await requestDraftConfirmation(ctx, preview, updateExisting ? draft : null);
             await ctx.reply('⏳ Подтверждение получено. Сохраняю черновик и проверяю его значения...');
 
             const creation = await executeModuleAction(
@@ -438,7 +447,9 @@ async function runFillFlow(ctx) {
             );
             const outcome = creation.created
                 ? '✅ Черновик создан и сохранен на RS.GE.'
-                : '✅ Такой же черновик уже существует; повторная запись не выполнялась.';
+                : creation.updated
+                    ? '✅ Черновик обновлен и сохранен на RS.GE.'
+                    : '✅ Такой же черновик уже существует; повторная запись не выполнялась.';
             const submitHint = config.rsGe.enableSubmission
                 ? 'Декларация НЕ отправлена. После ручной проверки запустите /submit.'
                 : 'Декларация НЕ отправлена. Финальная отправка заблокирована флагом безопасности.';

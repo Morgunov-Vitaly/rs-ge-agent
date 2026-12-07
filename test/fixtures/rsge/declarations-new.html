@@ -2,7 +2,7 @@
 <html lang="ka">
 <body>
     <div id="control_0_m"><input class="d_value" value="10.2026"></div>
-    <table><tbody><tr><td id="new-declaration-cell">ახალი დეკლარაცია</td></tr></tbody></table>
+    <table><tbody><tr><td style="width: 300px"><div id="control_0_new" style="width: 100px" onclick="control_0_create_new(this)">ახალი დეკლარაცია</div></td></tr></tbody></table>
     <table id="control_0_g3g">
         <tbody>
             <tr id="template-row" style="display: none">
@@ -28,12 +28,17 @@
         <input id="fixture_20" class="decl_input_tb" value="0">
         <input id="fixture_21" class="decl_input_tb" value="0">
         <input id="fixture_26" class="decl_input_tb" value="0">
-        <button type="button" data-action="save-draft">შენახვა</button>
+        <ul><li class="save">შენახვა</li></ul>
         <button type="button" data-action="submit-declaration">გაგზავნა</button>
     </section>
+    <div id="portal-notice" class="ui-dialog" style="display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,.2)">
+        <span class="ui-dialog-title"> გაფრთხილება! </span>
+        <button type="button" class="ui-dialog-titlebar-close">close</button>
+    </div>
 
     <script>
         window.__submitted = false;
+        window.__saved = false;
         const editor = document.getElementById('draft-editor');
         const field = (number) => document.getElementById(`fixture_${number}`);
         const calculate = () => {
@@ -41,9 +46,24 @@
             field(17).value = income.toFixed(2);
             field(26).value = (Math.round((income * 0.01 + Number.EPSILON) * 100) / 100).toFixed(2);
         };
-        document.getElementById('new-declaration-cell').addEventListener('click', () => {
+        window.control_0_create_new = () => {
+            const row = document.createElement('tr');
+            row.id = 'saved-row';
+            row.innerHTML = `
+                <td>fixture-new-declaration</td>
+                <td>10.2026</td>
+                <td>შენახული</td>
+                <td>0.00</td>
+                <td><img src="assets/view.png" alt="view declaration"></td>
+            `;
+            row.querySelector('img').addEventListener('click', () => {
+                editor.style.display = 'block';
+                document.getElementById('portal-notice').style.display = 'block';
+            });
+            document.querySelector('#control_0_g3g tbody').prepend(row);
             editor.style.display = 'block';
-        });
+            document.getElementById('portal-notice').style.display = 'block';
+        };
         document.querySelector('[data-action="autofill"]').addEventListener('change', (event) => {
             if (!event.target.checked) return;
             field(15).value = '12000.50';
@@ -51,23 +71,16 @@
             calculate();
         });
         field(20).addEventListener('input', calculate);
-        document.querySelector('[data-action="save-draft"]').addEventListener('click', () => {
-            const row = document.createElement('tr');
-            row.innerHTML = `
-                <td>fixture-new-declaration</td>
-                <td>10.2026</td>
-                <td>შენახული</td>
-                <td>${field(26).value}</td>
-                <td><img src="assets/view.png" alt="view declaration"></td>
-            `;
-            row.querySelector('img').addEventListener('click', () => {
-                editor.style.display = 'block';
-            });
-            document.querySelector('#control_0_g3g tbody').prepend(row);
+        document.querySelector('li.save').addEventListener('click', () => {
+            window.__saved = true;
+            document.querySelector('#saved-row td:nth-child(4)').textContent = field(26).value;
             editor.style.display = 'none';
         });
         document.querySelector('[data-action="submit-declaration"]').addEventListener('click', () => {
             window.__submitted = true;
+        });
+        document.querySelector('.ui-dialog-titlebar-close').addEventListener('click', () => {
+            document.getElementById('portal-notice').style.display = 'none';
         });
     </script>
 </body>

@@ -145,6 +145,8 @@ async function executeDeclarationDraftCreation(input, execution = {}) {
         }
 
         const existing = await rsGeClient.openExistingSmallBusinessDraft(year, month);
+        let updated = false;
+        let draft;
         if (existing.exists) {
             if (isSentStatus(existing.status)) {
                 throw workflowError(
@@ -152,24 +154,29 @@ async function executeDeclarationDraftCreation(input, execution = {}) {
                     'DECLARATION_ALREADY_SENT'
                 );
             }
-            if (!declarationFieldsMatch(existing.fields, preview.fields)) {
+            if (declarationFieldsMatch(existing.fields, preview.fields)) {
+                await auditLog.record({
+                    action: DECLARATION_ACTION,
+                    risk: ACTION_RISKS.DRAFT_WRITE,
+                    status: 'idempotent-replay',
+                    durationMs: Date.now() - startedAt,
+                    metadata: { year, month, idempotencyKey }
+                });
+                return { created: false, updated: false, alreadyExists: true, preview, draft: existing };
+            }
+            if (!/^(?:сохранен|saved|draft|შენახული)$/i.test(String(existing.status || '').trim()) ||
+                typeof rsGeClient.updateSmallBusinessDraft !== 'function') {
                 throw workflowError(
                     `На RS.GE уже существует черновик за ${preview.period} с другими значениями.`,
                     'DECLARATION_DRAFT_CONFLICT'
                 );
             }
-
-            await auditLog.record({
-                action: DECLARATION_ACTION,
-                risk: ACTION_RISKS.DRAFT_WRITE,
-                status: 'idempotent-replay',
-                durationMs: Date.now() - startedAt,
-                metadata: { year, month, idempotencyKey }
-            });
-            return { created: false, alreadyExists: true, preview, draft: existing };
+            draft = await rsGeClient.updateSmallBusinessDraft(preview, { idempotencyKey });
+            updated = true;
+        } else {
+            draft = await rsGeClient.createSmallBusinessDraft(preview, { idempotencyKey });
         }
 
-        const draft = await rsGeClient.createSmallBusinessDraft(preview, { idempotencyKey });
         if (!draft?.exists || isSentStatus(draft.status)) {
             throw workflowError(
                 'RS.GE не подтвердил сохранение черновика.',
@@ -192,12 +199,13 @@ async function executeDeclarationDraftCreation(input, execution = {}) {
                 year,
                 month,
                 idempotencyKey,
+                mode: updated ? 'update' : 'create',
                 incomeGel: preview.fields[20],
                 cumulativeIncomeGel: preview.fields[15],
                 taxGel: preview.fields[26]
             }
         });
-        return { created: true, alreadyExists: false, preview, draft };
+        return { created: !updated, updated, alreadyExists: false, preview, draft };
     } catch (error) {
         await auditLog.record({
             action: DECLARATION_ACTION,

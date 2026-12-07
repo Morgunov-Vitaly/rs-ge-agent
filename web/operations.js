@@ -2,7 +2,8 @@ const crypto = require('crypto');
 const { executeModuleAction } = require('../core/action-contract');
 const smallBusinessModule = require('../modules/small-business/manifest');
 const { executeDeclarationReview } = require('../workflows/declaration-review');
-const { buildDeclarationDraftPreview, getDeclarationPreviewFingerprint, createDraftIdempotencyKey } = require('../workflows/declaration-draft');
+const { buildDeclarationDraftPreview, getDeclarationPreviewFingerprint, createDraftIdempotencyKey,
+    declarationFieldsMatch, isSentStatus } = require('../workflows/declaration-draft');
 const { buildDeclarationSubmissionPreview, getSubmissionPreviewFingerprint, createSubmissionIdempotencyKey } = require('../workflows/declaration-submit');
 
 const ACTIVE_STATUSES = new Set(['starting', 'awaiting_sms', 'checking', 'awaiting_confirmation', 'writing']);
@@ -138,8 +139,8 @@ function createOperationManager({
                 const review = await executeDeclarationReviewAction({
                     recordsRepository, rsGeClient, year: operation.year, month: operation.month
                 });
-                if (operation.kind === 'draft' && review.exists) {
-                    throw new Error('На RS.GE уже есть декларация или черновик за этот период. Сначала проверьте его на портале.');
+                if (operation.kind === 'draft' && review.exists && isSentStatus(review.draft.status)) {
+                    throw new Error('Декларация за этот период уже отправлена на RS.GE. Черновик не изменялся.');
                 }
                 const preview = operation.kind === 'draft'
                     ? buildDeclarationDraftPreview({ year: operation.year, month: operation.month, summary: review.summary, yearSummary: review.yearSummary })
@@ -150,14 +151,29 @@ function createOperationManager({
                 const idempotencyKey = operation.kind === 'draft'
                     ? createDraftIdempotencyKey(preview)
                     : createSubmissionIdempotencyKey(preview);
+                const existingDraft = operation.kind === 'draft' && review.exists ? review.draft : null;
+                if (existingDraft && declarationFieldsMatch(existingDraft.fields, preview.fields)) {
+                    if (Buffer.isBuffer(existingDraft.screenshotBuffer)) {
+                        operation.resultImage = existingDraft.screenshotBuffer;
+                    }
+                    update(operation, { status: 'completed',
+                        result: { created: false, updated: false, status: existingDraft.status, period: preview.period } });
+                    return;
+                }
                 if (operation.kind === 'submit' && Buffer.isBuffer(review.draft?.screenshotBuffer)) {
                     operation.previewImage = review.draft.screenshotBuffer;
+                }
+                const warnings = [...(preview.warnings || [])];
+                if (existingDraft) {
+                    warnings.push('На RS.GE уже есть сохраненный черновик с другими значениями. ' +
+                        'Подтверждение обновит его после повторной проверки, декларация не будет отправлена.');
                 }
                 update(operation, {
                     preview: {
                         period: preview.period,
                         fields: preview.fields,
-                        warnings: preview.warnings || [],
+                        warnings,
+                        existingFields: existingDraft?.fields || null,
                         sourceStatus: preview.sourceStatus || ''
                     }
                 });
@@ -179,7 +195,8 @@ function createOperationManager({
                 update(operation, {
                     status: 'completed',
                     result: operation.kind === 'draft'
-                        ? { created: result.created, status: result.draft.status, period: preview.period }
+                        ? { created: result.created, updated: result.updated,
+                            status: result.draft.status, period: preview.period }
                         : { submitted: result.submitted, status: result.declaration.status, period: preview.period }
                 });
             }

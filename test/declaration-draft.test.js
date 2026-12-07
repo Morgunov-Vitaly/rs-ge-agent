@@ -193,3 +193,45 @@ test('treats an identical existing draft as an idempotent replay', async () => {
     assert.equal(createCalls, 0);
     assert.deepEqual(auditLog.events.map(({ status }) => status), ['started', 'idempotent-replay']);
 });
+
+test('updates a different saved draft only after DRAFT_WRITE confirmation', async () => {
+    const data = summaries();
+    const preview = buildDeclarationDraftPreview({ year: 2026, month: 10, ...data });
+    const auditLog = createMemoryAuditLog();
+    let updates = 0;
+    const input = {
+        recordsRepository: {
+            getMonthlySummary: async () => data.summary,
+            getYearlySummary: async () => data.yearSummary
+        },
+        rsGeClient: {
+            openExistingSmallBusinessDraft: async () => ({
+                exists: true, status: 'Сохранен',
+                fields: { 15: 0, 16: 1, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 26: 0 }
+            }),
+            updateSmallBusinessDraft: async (received) => {
+                updates += 1;
+                assert.deepEqual(received.fields, preview.fields);
+                return savedDraft(preview);
+            },
+            createSmallBusinessDraft: async () => { throw new Error('must not create again'); }
+        },
+        year: 2026,
+        month: 10,
+        previewFingerprint: getDeclarationPreviewFingerprint(preview),
+        auditLog
+    };
+
+    await assert.rejects(
+        executeModuleAction(smallBusinessModule, 'create-declaration-draft', input,
+            { confirmed: false, idempotencyKey: createDraftIdempotencyKey(preview) })
+    );
+    assert.equal(updates, 0);
+
+    const result = await executeModuleAction(smallBusinessModule, 'create-declaration-draft', input,
+        { confirmed: true, idempotencyKey: createDraftIdempotencyKey(preview) });
+    assert.equal(result.created, false);
+    assert.equal(result.updated, true);
+    assert.equal(updates, 1);
+    assert.deepEqual(auditLog.events.map(({ status }) => status), ['started', 'completed']);
+});

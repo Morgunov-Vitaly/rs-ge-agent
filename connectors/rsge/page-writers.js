@@ -1,5 +1,3 @@
-const { readSmallBusinessDraftPage } = require('./page-readers');
-
 const VERIFIED_FIELDS = Object.freeze([15, 16, 17, 18, 19, 20, 21, 26]);
 
 function contractError(message, code = 'RSGE_PAGE_CONTRACT_CHANGED') {
@@ -34,7 +32,7 @@ function formatPortalNumber(value) {
 async function readEditorFields(draftWindow) {
     const fields = {};
     for (const fieldNumber of VERIFIED_FIELDS) {
-        const field = draftWindow.locator(`input[id$="_${fieldNumber}"].decl_input_tb`).first();
+        const field = draftWindow.locator(`input[id$="_${fieldNumber}"]`).first();
         if (!await field.isVisible().catch(() => false)) {
             throw contractError(`declaration field ${fieldNumber} was not found in editor`);
         }
@@ -74,6 +72,7 @@ async function waitForExpectedFields(page, draftWindow, expected, timeout) {
  */
 async function writeSmallBusinessDraftPage(page, preview, options = {}) {
     const timeout = options.timeout || 10000;
+    const existing = options.existing === true;
     const periodInput = page.locator('#control_0_m input.d_value');
     await periodInput.waitFor({ state: 'attached', timeout }).catch(() => {
         throw contractError('declaration period field was not found');
@@ -92,45 +91,59 @@ async function writeSmallBusinessDraftPage(page, preview, options = {}) {
     await grid.waitFor({ state: 'attached', timeout }).catch(() => {
         throw contractError('declaration grid was not found');
     });
-    if (await grid.locator('img[src$="view.png"]:visible').count()) {
-        const error = new Error(`На RS.GE уже существует декларация за ${preview.period}.`);
+    const hasDraft = await grid.locator('img[src$="view.png"]:visible').count() > 0;
+    if (hasDraft !== existing) {
+        const error = new Error(existing
+            ? `Сохраненный черновик за ${preview.period} не найден.`
+            : `На RS.GE уже существует декларация за ${preview.period}.`);
         error.code = 'DECLARATION_DRAFT_CONFLICT';
         throw error;
     }
 
-    const createButton = await requireVisible([
-        page.getByRole('button', { name: /ახალი დეკლარაცია|new (?:return|declaration)/i }),
-        page.getByRole('link', { name: /ახალი დეკლარაცია|new (?:return|declaration)/i }),
-        page.getByRole('cell', { name: /^(?:ახალი დეკლარაცია|new (?:return|declaration))$/i }),
-        page.locator('[data-action="new-declaration"]'),
-        page.locator('input[type="button"][value*="ახალი დეკლარაცია"]')
-    ], 'safe new-declaration control was not found');
-    await createButton.click();
+    if (!existing) {
+        // The portal's onclick is on the inner div. Clicking the surrounding
+        // table cell does nothing, while opening the editor creates a zero draft.
+        const createButton = await requireVisible([
+            page.locator('#control_0_new[onclick*="control_0_create_new"]'),
+            page.getByRole('button', { name: /ახალი დეკლარაცია|new (?:return|declaration)/i }),
+            page.getByRole('link', { name: /ახალი დეკლარაცია|new (?:return|declaration)/i }),
+            page.locator('[data-action="new-declaration"]')
+        ], 'safe new-declaration control was not found');
+        await createButton.click();
+    }
 
     const draftWindow = page.locator('.window_panel').filter({
-        has: page.locator('input[id$="_20"].decl_input_tb')
+        has: page.locator('input[id$="_20"]')
     }).last();
     await draftWindow.waitFor({ state: 'visible', timeout }).catch(() => {
         throw contractError('declaration editor did not open');
     });
 
-    const visibleCheckboxes = draftWindow.locator('input[type="checkbox"]:visible');
-    const autofill = await firstVisible([
-        draftWindow.getByLabel(/ავტომატური შევსება|automatic (?:fill|completion)/i),
-        draftWindow.locator('[data-action="autofill"]')
-    ]);
-    let autofillControl = autofill;
-    if (!autofillControl && await visibleCheckboxes.count() === 1) {
-        autofillControl = visibleCheckboxes.first();
+    const notice = page.locator('.ui-dialog:visible').filter({ hasText: /გაფრთხილება!/ }).last();
+    if (await notice.count()) {
+        await notice.locator('.ui-dialog-titlebar-close').click();
     }
-    if (!autofillControl) {
-        throw contractError('unambiguous automatic-fill checkbox was not found');
+
+    const portalAutofill = draftWindow.locator('input[name$="COL_AUTOMATIC_FILL_ONOFF"]');
+    if (await portalAutofill.count() === 1) {
+        const label = draftWindow.locator('#auto_td label');
+        if (!await label.isVisible()) throw contractError('automatic-fill label was not found');
+        if (!await portalAutofill.isChecked()) await label.click();
+        if (!await portalAutofill.isChecked()) throw contractError('automatic fill was not enabled');
+    } else {
+        const visibleCheckboxes = draftWindow.locator('input[type="checkbox"]:visible');
+        const autofillControl = await firstVisible([
+            draftWindow.getByLabel(/ავტომატური შევსება|automatic (?:fill|completion)/i),
+            draftWindow.locator('[data-action="autofill"]'),
+            ...(await visibleCheckboxes.count() === 1 ? [visibleCheckboxes.first()] : [])
+        ]);
+        if (!autofillControl) throw contractError('unambiguous automatic-fill checkbox was not found');
+        if (!await autofillControl.isChecked()) await autofillControl.check();
     }
-    if (!await autofillControl.isChecked()) await autofillControl.check();
 
     for (const fieldNumber of [18, 19, 20, 21]) {
-        const field = draftWindow.locator(`input[id$="_${fieldNumber}"].decl_input_tb`).first();
-        if (!await field.isVisible().catch(() => false)) {
+        const field = draftWindow.locator(`input[id$="_${fieldNumber}"]`).first();
+        if (!await field.isVisible().catch(() => false) || !await field.isEditable()) {
             throw contractError(`editable declaration field ${fieldNumber} was not found`);
         }
         await field.fill(formatPortalNumber(preview.fields[fieldNumber]));
@@ -141,22 +154,17 @@ async function writeSmallBusinessDraftPage(page, preview, options = {}) {
     const editorScreenshotBuffer = await draftWindow.screenshot();
 
     const saveButton = await requireVisible([
+        draftWindow.locator('li.save').filter({ hasText: /^შენახვა$/ }),
         draftWindow.getByRole('button', { name: /^(?:შენახვა|save(?: draft)?)$/i }),
         draftWindow.getByRole('link', { name: /^(?:შენახვა|save(?: draft)?)$/i }),
-        draftWindow.getByRole('cell', { name: /^(?:შენახვა|save(?: draft)?)$/i }),
         draftWindow.locator('[data-action="save-draft"]'),
         draftWindow.locator('input[type="button"][value="შენახვა"]')
     ], 'safe save-draft control was not found');
     await saveButton.click();
-
-    await grid.locator('img[src$="view.png"]:visible').first()
-        .waitFor({ state: 'visible', timeout })
-        .catch(() => {
-            throw contractError('saved declaration did not appear in the grid', 'RSGE_DRAFT_NOT_SAVED');
-        });
-
-    const savedDraft = await readSmallBusinessDraftPage(page, preview.period, { timeout });
-    return { ...savedDraft, editorScreenshotBuffer };
+    // Saving is asynchronous on RS.GE. Let its requests finish before the
+    // caller navigates away to independently read the persisted declaration.
+    await page.waitForLoadState('networkidle', { timeout }).catch(() => undefined);
+    return { editorScreenshotBuffer };
 }
 
 module.exports = {

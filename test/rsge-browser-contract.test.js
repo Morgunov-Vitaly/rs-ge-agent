@@ -192,12 +192,15 @@ test('creates a saved draft without clicking the final submit control', async ()
                 26: 20.01
             }
         };
-        const result = await writeSmallBusinessDraftPage(page, preview);
+        const write = await writeSmallBusinessDraftPage(page, preview);
+        const result = await readSmallBusinessDraftPage(page, '10.2026');
 
         assert.equal(result.exists, true);
         assert.equal(result.status, 'Сохранен');
         assert.equal(result.fields[20], 2000.5);
         assert.equal(result.fields[26], 20.01);
+        assert.ok(Buffer.isBuffer(write.editorScreenshotBuffer));
+        assert.equal(await page.evaluate(() => window.__saved), true);
         assert.equal(await page.evaluate(() => window.__submitted), false);
     });
 });
@@ -221,10 +224,31 @@ test('does not save a draft when RS.GE autofill differs from preview', async () 
             writeSmallBusinessDraftPage(page, preview, { timeout: 200 }),
             ({ code }) => code === 'RSGE_DRAFT_VALUES_MISMATCH'
         );
-        assert.equal(
-            await page.locator('#control_0_g3g img[src$="view.png"]:visible').count(),
-            0
-        );
+        assert.equal(await page.evaluate(() => window.__saved), false);
+        assert.equal(await page.locator('#control_0_g3g img[src$="view.png"]:visible').count(), 1);
+        assert.equal(await page.evaluate(() => window.__submitted), false);
+    });
+});
+
+test('updates an existing zero draft without creating a second declaration', async () => {
+    await withFixture('declarations-new.html', async (page) => {
+        await page.locator('#control_0_new').click();
+        await page.locator('.ui-dialog-titlebar-close').click();
+        const before = await readSmallBusinessDraftPage(page, '10.2026');
+        assert.equal(before.fields[20], 0);
+
+        const preview = {
+            period: '10.2026',
+            fields: { 15: 12000.5, 16: 1, 17: 2000.5, 18: 0, 19: 0,
+                20: 2000.5, 21: 0, 26: 20.01 }
+        };
+        await writeSmallBusinessDraftPage(page, preview, { existing: true });
+        const after = await readSmallBusinessDraftPage(page, '10.2026');
+
+        assert.equal(await page.locator('#control_0_g3g img[src$="view.png"]:visible').count(), 1);
+        assert.equal(after.fields[20], 2000.5);
+        assert.equal(after.fields[26], 20.01);
+        assert.equal(await page.evaluate(() => window.__saved), true);
         assert.equal(await page.evaluate(() => window.__submitted), false);
     });
 });

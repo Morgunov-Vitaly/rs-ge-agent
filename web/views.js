@@ -443,7 +443,10 @@ function declarationOperationView({ session, operation }) {
                     <button class="button button-primary" type="submit">Продолжить ${icon('arrow')}</button>
                 </form>` : ''}
                 ${pending ? '<div class="progress-track"><span></span></div><p class="operation-help">Статус обновится автоматически.</p>' : ''}
-                ${confirming ? `<p class="lead">${isDraft ? 'Это сохранит черновик на RS.GE. Декларация не будет отправлена.' : 'Это отправит декларацию на RS.GE.'}</p>
+                ${confirming ? `<p class="lead">${isDraft
+                    ? (preview.existingFields ? 'Это обновит сохраненный черновик на RS.GE. Декларация не будет отправлена.' : 'Это сохранит черновик на RS.GE. Декларация не будет отправлена.')
+                    : 'Это отправит декларацию на RS.GE.'}</p>
+                    ${isDraft && preview.existingFields ? `<div class="notice notice-warning">Сейчас на RS.GE: доход за месяц ${money(preview.existingFields[20])} GEL, налог ${money(preview.existingFields[26])} GEL. Ниже показаны значения, которые будут сохранены.</div>` : ''}
                     <div class="result-ledger">
                         <div><span>Период</span><strong>${escapeHtml(preview.period)}</strong></div>
                         <div><span>Нарастающий доход · гр. 15</span><strong>${money(preview.fields[15])} GEL</strong></div>
@@ -454,10 +457,10 @@ function declarationOperationView({ session, operation }) {
                     ${preview.warnings.map((warning) => `<div class="notice notice-warning">${escapeHtml(warning)}</div>`).join('')}
                     ${operation.hasPreviewImage ? `<figure class="declaration-proof"><img src="/operations/${escapeHtml(operation.id)}/image?kind=preview" alt="Скриншот сохраненного черновика RS.GE перед отправкой"><figcaption>Текущий черновик на RS.GE</figcaption></figure>` : ''}
                     <div class="decision-actions">
-                        <form method="post" action="/operations/${escapeHtml(operation.id)}/confirm"><input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}"><button class="button button-primary" type="submit">${isDraft ? 'Сохранить черновик' : 'Отправить декларацию'}</button></form>
+                        <form method="post" action="/operations/${escapeHtml(operation.id)}/confirm"><input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}"><button class="button button-primary" type="submit">${isDraft ? (preview.existingFields ? 'Обновить черновик' : 'Сохранить черновик') : 'Отправить декларацию'}</button></form>
                         <form method="post" action="/operations/${escapeHtml(operation.id)}/cancel"><input type="hidden" name="csrf" value="${escapeHtml(session.csrfToken)}"><button class="button button-secondary" type="submit">Отмена</button></form>
                     </div>` : ''}
-                ${completed ? `<div class="notice notice-success">${isDraft ? 'Черновик сохранен и проверен на RS.GE. Декларация не отправлена.' : `RS.GE подтвердил статус ${escapeHtml(result.status)}.`}</div>${operation.hasResultImage ? `<figure class="declaration-proof"><img src="/operations/${escapeHtml(operation.id)}/image?kind=result" alt="Скриншот подтвержденного результата RS.GE"><figcaption>Подтверждение RS.GE</figcaption></figure>` : ''}<a class="button button-secondary" href="/">Вернуться к обзору</a>` : ''}
+                ${completed ? `<div class="notice notice-success">${isDraft ? (result.updated ? 'Черновик обновлен и проверен на RS.GE. Декларация не отправлена.' : 'Черновик сохранен и проверен на RS.GE. Декларация не отправлена.') : `RS.GE подтвердил статус ${escapeHtml(result.status)}.`}</div>${operation.hasResultImage ? `<figure class="declaration-proof"><img src="/operations/${escapeHtml(operation.id)}/image?kind=result" alt="Скриншот подтвержденного результата RS.GE"><figcaption>Подтверждение RS.GE</figcaption></figure>` : ''}<a class="button button-secondary" href="/">Вернуться к обзору</a>` : ''}
                 ${failed ? `<div class="notice notice-error" role="alert">${icon('alert')}<span>${escapeHtml(operation.error)}</span></div><a class="button button-secondary" href="/">Вернуться к обзору</a>` : ''}
             </section>
         </main>`

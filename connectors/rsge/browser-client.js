@@ -11,6 +11,9 @@ function createRsGeBrowserClient(page) {
         createSmallBusinessDraft: (preview, options) => (
             playwright.createSmallBusinessDraft(page, preview, options)
         ),
+        updateSmallBusinessDraft: (preview, options) => (
+            playwright.updateSmallBusinessDraft(page, preview, options)
+        ),
         submitSmallBusinessDeclaration: (preview, options) => (
             playwright.submitSmallBusinessDeclaration(page, preview, options)
         )

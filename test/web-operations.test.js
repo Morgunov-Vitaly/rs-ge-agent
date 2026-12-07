@@ -166,6 +166,47 @@ test('web draft waits for confirmation before saving and rejects a second click'
     assert.equal(writes, 1);
 });
 
+test('web shows old and new values before confirming a saved draft update', async () => {
+    let writes = 0;
+    const manager = createOperationManager({
+        loginToRsGe: async () => ({ page: {}, browser: { close: async () => undefined } }),
+        createRsGeClient: () => ({}),
+        executeAccountCheck: async () => { throw new Error('wrong action'); },
+        executeDeclarationReviewAction: async () => ({
+            exists: true,
+            draft: { exists: true, status: 'Сохранен',
+                fields: { 15: 0, 16: 1, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 26: 0 } },
+            summary: { totalIncomeGel: 100, totalTaxGel: 1, recordsCount: 1 },
+            yearSummary: { totalIncomeGel: 100 }
+        }),
+        executeAction: async () => {
+            writes += 1;
+            return { created: false, updated: true, draft: { status: 'Сохранен' } };
+        },
+        recordsRepository: {},
+        logger: { error() {}, warn() {} }
+    });
+    const started = manager.start({ sessionId: 'owner', year: 2026, month: 10, kind: 'draft' });
+    const pending = await waitFor(
+        () => manager.get({ id: started.id, sessionId: 'owner' }),
+        (operation) => operation.status === 'awaiting_confirmation'
+    );
+    assert.equal(pending.preview.existingFields[20], 0);
+    assert.equal(pending.preview.fields[20], 100);
+    const html = operationView({ session: { csrfToken: 'test-csrf' }, operation: pending });
+    assert.match(html, /Сейчас на RS.GE: доход за месяц 0,00 GEL/);
+    assert.match(html, /Обновить черновик/);
+    assert.equal(writes, 0);
+
+    assert.equal(manager.confirm({ id: started.id, sessionId: 'owner' }), true);
+    const done = await waitFor(
+        () => manager.get({ id: started.id, sessionId: 'owner' }),
+        (operation) => operation.status === 'completed'
+    );
+    assert.equal(done.result.updated, true);
+    assert.equal(writes, 1);
+});
+
 test('web submission cannot start while safety flag is disabled', () => {
     const manager = createOperationManager({
         loginToRsGe: async () => { throw new Error('must not log in'); },

@@ -53,9 +53,9 @@ function parseDeclarationGridCount(payload) {
     }
 }
 
-function matchesSmallBusinessGridResponse(response, expectedPeriod) {
+function matchesDeclarationGridResponse(response, expectedPeriod, taxCode) {
     const period = /^(\d{2})\.(\d{4})$/.exec(expectedPeriod);
-    if (!period) return false;
+    if (!period || !/^\d{1,3}$/.test(String(taxCode))) return false;
 
     const url = new URL(response.url());
     if (url.hostname !== 'decl.rs.ge' ||
@@ -64,7 +64,7 @@ function matchesSmallBusinessGridResponse(response, expectedPeriod) {
         response.status() !== 200) return false;
 
     // Several grids send the same AJAX request while this page loads. Match
-    // the small-business grid and its period, not a neighbouring grid's COUNT.
+    // the selected tax category and period, not a neighbouring grid's COUNT.
     const body = response.request().postData() || '';
     const gridId = /['"]grid_id['"]\s*:\s*['"]?(\d+)/.exec(body)?.[1];
     const periodFilter = /\{[^{}]*['"]x_name['"]\s*:\s*['"]sag_periodi['"][^{}]*\}/.exec(body)?.[0];
@@ -72,7 +72,27 @@ function matchesSmallBusinessGridResponse(response, expectedPeriod) {
     const periodKey = `${period[2]}${period[1]}`;
     return gridId === '3' && Boolean(periodFilter && taxFilter &&
         new RegExp(`['"]value['"]\\s*:\\s*['"]${periodKey}['"]`).test(periodFilter) &&
-        /['"]value['"]\s*:\s*['"]58['"]/.test(taxFilter));
+        new RegExp(`['"]value['"]\\s*:\\s*['"]${taxCode}['"]`).test(taxFilter));
+}
+
+function matchesSmallBusinessGridResponse(response, expectedPeriod) {
+    return matchesDeclarationGridResponse(response, expectedPeriod, '58');
+}
+
+async function waitForDeclarationGridRows(page, count, stage) {
+    await page.locator('#control_0_g3g').waitFor({ state: 'attached', timeout: 10000 });
+    await page.waitForFunction(({ expectedCount }) => {
+        const grid = document.querySelector('#control_0_g3g');
+        if (!grid || !grid.classList.contains('end_out')) return false;
+        const visibleViews = Array.from(grid.querySelectorAll('img[src$="view.png"]'))
+            .filter((image) => image.getClientRects().length > 0).length;
+        const configuredPageSize = Number(grid.querySelector('select')?.value || 20);
+        const pageSize = Number.isInteger(configuredPageSize) && configuredPageSize > 0
+            ? configuredPageSize : 20;
+        return visibleViews === Math.min(expectedCount, pageSize);
+    }, { expectedCount: count }, { timeout: 10000 }).catch((cause) => {
+        throw new Error(`${stage} grid did not show ${count} declaration rows`, { cause });
+    });
 }
 
 if (!fs.existsSync(SCREENSHOTS_DIR)) {
@@ -293,7 +313,7 @@ async function loginToRsGe(onSmsRequired) {
  *   screenshotBuffer?: Buffer
  * }>}
  */
-async function openSmallBusinessDeclarations(page, expectedPeriod) {
+async function openSmallBusinessDeclarationsOnce(page, expectedPeriod) {
     logger.info(`Открываем раздел деклараций за ${expectedPeriod}...`);
     await page.goto(MAIN_PAGE_URL, {
         waitUntil: 'domcontentloaded',
@@ -315,15 +335,43 @@ async function openSmallBusinessDeclarations(page, expectedPeriod) {
     await page.waitForURL(DECLARATIONS_URL, { timeout: 30000 });
 
     await page.getByRole('tab', { name: 'ყოველთვიური' }).click({ timeout: 30000 });
+    await page.waitForLoadState('networkidle', { timeout: 15000 });
 
-    // Список деклараций загружается отдельным AJAX-запросом уже после click.
-    // Проверка grid сразу после клика иногда видит только скрытую template-row
-    // и ошибочно сообщает, что декларации нет. Ждем завершения именно grid data.
+    // A click on an already selected category may not send a request. Switch
+    // to another tax category first, then back, so the target grid is freshly
+    // filtered by tax code and reporting period. The portal's refresh button
+    // does not preserve these filters and must not be used here.
+    const otherCategory = page.locator('td.acc_item[value="02"]:visible').first();
+    await otherCategory.waitFor({ state: 'visible', timeout: 10000 });
+    const otherTaxCode = await otherCategory.getAttribute('value');
+    if (!/^\d{1,3}$/.test(otherTaxCode || '')) {
+        throw new Error('RS.GE page contract changed: alternate tax category was not found');
+    }
+    const otherResponse = page.waitForResponse(
+        (response) => matchesDeclarationGridResponse(response, expectedPeriod, otherTaxCode),
+        { timeout: 30000 }
+    );
+    await otherCategory.click();
+    try {
+        const otherCount = parseDeclarationGridCount(await (await otherResponse).json().catch(() => null));
+        if (otherCount === null) throw new Error('RS.GE alternate grid response has no valid COUNT');
+        await page.waitForLoadState('networkidle', { timeout: 15000 });
+        await waitForDeclarationGridRows(page, otherCount, 'alternate');
+    } catch (cause) {
+        const error = new Error('RS.GE page contract changed: alternate grid did not finish loading');
+        error.code = 'RSGE_PAGE_CONTRACT_CHANGED';
+        error.cause = cause;
+        throw error;
+    }
+
+    const category = page.getByRole('cell', { name: SMALL_BUSINESS_TAX_NAME });
     const gridResponse = page.waitForResponse(
         (response) => matchesSmallBusinessGridResponse(response, expectedPeriod),
         { timeout: 30000 }
     );
-    await page.getByRole('cell', { name: SMALL_BUSINESS_TAX_NAME }).click();
+    await category.click();
+    await page.locator('td.acc_item.acc_sel_item[value="58"]')
+        .waitFor({ state: 'visible', timeout: 10000 });
     try {
         const response = await gridResponse;
         const declarationCount = parseDeclarationGridCount(
@@ -332,31 +380,25 @@ async function openSmallBusinessDeclarations(page, expectedPeriod) {
         if (declarationCount === null) {
             throw new Error('RS.GE declaration grid response has no valid COUNT');
         }
-        await page.locator('#control_0_g3g').waitFor({ state: 'attached', timeout: 10000 });
-        await page.waitForFunction(() => {
-            const grid = document.querySelector('#control_0_g3g');
-            return grid && grid.classList.contains('end_out');
-        }, undefined, { timeout: 10000 });
-
-        // RS.GE resolves the grid request before jQuery inserts its rows into
-        // the DOM. When the response says that declarations exist, wait for a
-        // real visible row instead of relying on a fixed delay.
-        if (declarationCount > 0) {
-            await page.locator('#control_0_g3g img[src$="view.png"]:visible')
-                .first()
-                .waitFor({ state: 'visible', timeout: 10000 });
-        } else {
-            await page.waitForFunction(() => {
-                const grid = document.querySelector('#control_0_g3g');
-                return grid && !Array.from(grid.querySelectorAll('img[src$="view.png"]'))
-                    .some((image) => image.getClientRects().length > 0);
-            }, undefined, { timeout: 10000 });
-        }
+        await page.waitForLoadState('networkidle', { timeout: 15000 });
+        await waitForDeclarationGridRows(page, declarationCount, 'small-business');
     } catch (cause) {
         const error = new Error('RS.GE page contract changed: declaration grid did not finish loading');
         error.code = 'RSGE_PAGE_CONTRACT_CHANGED';
         error.cause = cause;
         throw error;
+    }
+}
+
+async function openSmallBusinessDeclarations(page, expectedPeriod) {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+            return await openSmallBusinessDeclarationsOnce(page, expectedPeriod);
+        } catch (error) {
+            if (error.code !== 'RSGE_PAGE_CONTRACT_CHANGED' || attempt === 3) throw error;
+            logger.warn(`RS.GE показал незавершенную загрузку списка за ${expectedPeriod}; ` +
+                `повторяем чтение (${attempt}/3).`);
+        }
     }
 }
 
@@ -381,10 +423,29 @@ async function openExistingSmallBusinessDraft(page, year, month) {
  */
 async function createSmallBusinessDraft(page, preview) {
     await openSmallBusinessDeclarations(page, preview.period);
-    const result = await writeSmallBusinessDraftPage(page, preview);
+    const editor = await writeSmallBusinessDraftPage(page, preview);
+    const result = await openExistingSmallBusinessDraft(page, preview.year, preview.month);
+    if (!result.exists) {
+        const error = new Error('RS.GE не подтвердил сохранение черновика после повторного чтения.');
+        error.code = 'RSGE_DRAFT_OUTCOME_UNKNOWN';
+        throw error;
+    }
     await saveRuntimeScreenshot('declaration_draft_created.png', result.screenshotBuffer);
     logger.info(`Черновик за ${preview.period} сохранен и повторно проверен.`);
-    return result;
+    return { ...result, editorScreenshotBuffer: editor.editorScreenshotBuffer };
+}
+
+async function updateSmallBusinessDraft(page, preview) {
+    const editor = await writeSmallBusinessDraftPage(page, preview, { existing: true });
+    const result = await openExistingSmallBusinessDraft(page, preview.year, preview.month);
+    if (!result.exists) {
+        const error = new Error('RS.GE не подтвердил обновление черновика после повторного чтения.');
+        error.code = 'RSGE_DRAFT_OUTCOME_UNKNOWN';
+        throw error;
+    }
+    await saveRuntimeScreenshot('declaration_draft_created.png', result.screenshotBuffer);
+    logger.info(`Черновик за ${preview.period} обновлен и повторно проверен.`);
+    return { ...result, editorScreenshotBuffer: editor.editorScreenshotBuffer };
 }
 
 /**
@@ -658,6 +719,7 @@ module.exports = {
     loginToRsGe,
     openExistingSmallBusinessDraft,
     createSmallBusinessDraft,
+    updateSmallBusinessDraft,
     submitSmallBusinessDeclaration,
     getPaymentHistory,
     parseRsGeDate,

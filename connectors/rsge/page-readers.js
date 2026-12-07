@@ -87,7 +87,7 @@ async function readSmallBusinessDraftPage(page, expectedPeriod, options = {}) {
 
     await viewButtons.first().click();
     const draftWindow = page.locator('.window_panel').filter({
-        has: page.locator('input[id$="_20"].decl_input_tb')
+        has: page.locator('input[id$="_20"]')
     }).last();
     await waitForContract(draftWindow, 'declaration details window was not found', timeout);
     try {
@@ -101,10 +101,16 @@ async function readSmallBusinessDraftPage(page, expectedPeriod, options = {}) {
 
     const fields = {};
     for (const fieldNumber of DECLARATION_FIELD_NUMBERS) {
-        const field = draftWindow.locator(`input[id$="_${fieldNumber}"].decl_input_tb`).first();
+        const field = draftWindow.locator(`input[id$="_${fieldNumber}"]`).first();
         await waitForContract(field, `declaration field ${fieldNumber} was not found`, timeout);
-        const value = Number((await field.inputValue()).replace(',', '.'));
-        fields[fieldNumber] = Number.isFinite(value) ? value : 0;
+        const rawValue = (await field.inputValue()).trim();
+        const value = Number(rawValue.replace(',', '.'));
+        if (!Number.isFinite(value) || value < 0) {
+            const error = new Error(`RS.GE page contract changed: declaration field ${fieldNumber} is not numeric`);
+            error.code = 'RSGE_PAGE_CONTRACT_CHANGED';
+            throw error;
+        }
+        fields[fieldNumber] = value;
     }
 
     return {
