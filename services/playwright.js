@@ -79,18 +79,30 @@ function matchesSmallBusinessGridResponse(response, expectedPeriod) {
     return matchesDeclarationGridResponse(response, expectedPeriod, '58');
 }
 
-async function waitForDeclarationGridRows(page, count, stage) {
+function declarationGridSignature(page) {
+    return page.evaluate(() => Array.from(document.querySelectorAll('#control_0_g3g tr'))
+        .filter((row) => row.getClientRects().length > 0 && row.querySelector('img[src$="view.png"]'))
+        .map((row) => row.innerText.trim()).join('\n'));
+}
+
+async function waitForDeclarationGridRows(page, count, stage, staleSignature = null) {
     await page.locator('#control_0_g3g').waitFor({ state: 'attached', timeout: 10000 });
-    await page.waitForFunction(({ expectedCount }) => {
+    await page.waitForFunction(({ expectedCount, stale }) => {
         const grid = document.querySelector('#control_0_g3g');
         if (!grid || !grid.classList.contains('end_out')) return false;
+        // Rows of the previously shown period can stay for a moment with the
+        // same row count; declaration numbers differ between periods.
+        const rows = Array.from(grid.querySelectorAll('tr'))
+            .filter((row) => row.getClientRects().length > 0 && row.querySelector('img[src$="view.png"]'))
+            .map((row) => row.innerText.trim()).join('\n');
+        if (stale && rows === stale) return false;
         const visibleViews = Array.from(grid.querySelectorAll('img[src$="view.png"]'))
             .filter((image) => image.getClientRects().length > 0).length;
         const configuredPageSize = Number(grid.querySelector('select')?.value || 20);
         const pageSize = Number.isInteger(configuredPageSize) && configuredPageSize > 0
             ? configuredPageSize : 20;
         return visibleViews === Math.min(expectedCount, pageSize);
-    }, { expectedCount: count }, { timeout: 10000 }).catch((cause) => {
+    }, { expectedCount: count, stale: staleSignature }, { timeout: 10000 }).catch((cause) => {
         throw new Error(`${stage} grid did not show ${count} declaration rows`, { cause });
     });
 }
@@ -403,7 +415,12 @@ async function openSmallBusinessDeclarationsOnce(page, expectedPeriod) {
         .waitFor({ state: 'visible', timeout: 10000 });
     try {
         let response = await defaultResponse;
+        let staleSignature = null;
         if (!matchesSmallBusinessGridResponse(response, expectedPeriod)) {
+            const defaultCount = parseDeclarationGridCount(await response.json().catch(() => null));
+            if (defaultCount === null) throw new Error('RS.GE default grid response has no valid COUNT');
+            await waitForDeclarationGridRows(page, defaultCount, 'default-period');
+            staleSignature = await declarationGridSignature(page) || null;
             const periodResponse = page.waitForResponse(
                 (candidate) => matchesSmallBusinessGridResponse(candidate, expectedPeriod),
                 { timeout: 30000 }
@@ -418,7 +435,7 @@ async function openSmallBusinessDeclarationsOnce(page, expectedPeriod) {
             throw new Error('RS.GE declaration grid response has no valid COUNT');
         }
         await page.waitForLoadState('networkidle', { timeout: 15000 });
-        await waitForDeclarationGridRows(page, declarationCount, 'small-business');
+        await waitForDeclarationGridRows(page, declarationCount, 'small-business', staleSignature);
     } catch (cause) {
         const error = new Error('RS.GE page contract changed: declaration grid did not finish loading');
         error.code = 'RSGE_PAGE_CONTRACT_CHANGED';
