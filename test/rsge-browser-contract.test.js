@@ -54,6 +54,10 @@ test('matches only the selected small-business declaration grid response', () =>
     assert.equal(matchesSmallBusinessGridResponse(response(3, '202611', 200, '57'), '11.2026'), false);
     assert.equal(matchesSmallBusinessGridResponse(response(3, '202611', 500), '11.2026'), false);
     assert.equal(matchesSmallBusinessGridResponse(response(3, '202611'), '11.2026'), true);
+    // null accepts the portal's default period but still checks grid and tax code.
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202610'), null), true);
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202610', 200, '57'), null), false);
+    assert.equal(matchesSmallBusinessGridResponse(response(3, '202610'), undefined), false);
 });
 
 async function withFixture(name, callback) {
