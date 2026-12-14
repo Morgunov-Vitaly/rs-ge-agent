@@ -54,8 +54,9 @@ function parseDeclarationGridCount(payload) {
 }
 
 function matchesDeclarationGridResponse(response, expectedPeriod, taxCode) {
-    const period = /^(\d{2})\.(\d{4})$/.exec(expectedPeriod);
-    if (!period || !/^\d{1,3}$/.test(String(taxCode))) return false;
+    // expectedPeriod null matches any period (the portal's default one).
+    const period = expectedPeriod === null ? null : /^(\d{2})\.(\d{4})$/.exec(expectedPeriod);
+    if ((expectedPeriod !== null && !period) || !/^\d{1,3}$/.test(String(taxCode))) return false;
 
     const url = new URL(response.url());
     if (url.hostname !== 'decl.rs.ge' ||
@@ -69,9 +70,8 @@ function matchesDeclarationGridResponse(response, expectedPeriod, taxCode) {
     const gridId = /['"]grid_id['"]\s*:\s*['"]?(\d+)/.exec(body)?.[1];
     const periodFilter = /\{[^{}]*['"]x_name['"]\s*:\s*['"]sag_periodi['"][^{}]*\}/.exec(body)?.[0];
     const taxFilter = /\{[^{}]*['"]x_name['"]\s*:\s*['"]gad_kod['"][^{}]*\}/.exec(body)?.[0];
-    const periodKey = `${period[2]}${period[1]}`;
     return gridId === '3' && Boolean(periodFilter && taxFilter &&
-        new RegExp(`['"]value['"]\\s*:\\s*['"]${periodKey}['"]`).test(periodFilter) &&
+        (!period || new RegExp(`['"]value['"]\\s*:\\s*['"]${period[2]}${period[1]}['"]`).test(periodFilter)) &&
         new RegExp(`['"]value['"]\\s*:\\s*['"]${taxCode}['"]`).test(taxFilter));
 }
 
@@ -299,6 +299,34 @@ async function loginToRsGe(onSmsRequired) {
     }
 }
 
+// The list defaults to the latest period; older periods must be picked in the
+// month/year popup, otherwise the grid request never carries expectedPeriod.
+async function selectDeclarationListPeriod(page, expectedPeriod) {
+    const [, month, year] = /^(\d{2})\.(\d{4})$/.exec(expectedPeriod);
+    const periodValue = page.locator('.d_input:visible input.d_value').first();
+    await periodValue.waitFor({ state: 'attached', timeout: 15000 });
+    if (await periodValue.inputValue() === expectedPeriod) return;
+
+    await page.locator('.d_input:visible .d_img').first().click();
+    const popup = page.locator('.d_div.ks_popup:visible').first();
+    await popup.waitFor({ state: 'visible', timeout: 10000 });
+    const yearCell = popup.locator('td.y').filter({ hasText: new RegExp(`^${year}$`) });
+    // The popup shows ten years; page towards the target year if needed.
+    for (let step = 0; step < 10 && await yearCell.count() === 0; step += 1) {
+        const firstYear = Number(await popup.locator('td.y').first().innerText());
+        await popup.locator(Number(year) < firstYear ? 'td.py' : 'td.ny').click();
+    }
+    await yearCell.click();
+    await popup.locator(`td.m[v="${Number(month)}"]`).click();
+    await popup.locator('.d_ok_img').click();
+    await page.waitForLoadState('networkidle', { timeout: 15000 });
+    if (await periodValue.inputValue() !== expectedPeriod) {
+        const error = new Error(`RS.GE declaration list period was not switched to ${expectedPeriod}`);
+        error.code = 'RSGE_PAGE_CONTRACT_CHANGED';
+        throw error;
+    }
+}
+
 /**
  * Открывает существующий сохраненный черновик декларации малого бизнеса.
  * Функция ничего не изменяет и не отправляет на RS.GE.
@@ -348,7 +376,8 @@ async function openSmallBusinessDeclarationsOnce(page, expectedPeriod) {
         throw new Error('RS.GE page contract changed: alternate tax category was not found');
     }
     const otherResponse = page.waitForResponse(
-        (response) => matchesDeclarationGridResponse(response, expectedPeriod, otherTaxCode),
+        // Each category keeps its own period filter, reset to the latest one.
+        (response) => matchesDeclarationGridResponse(response, null, otherTaxCode),
         { timeout: 30000 }
     );
     await otherCategory.click();
@@ -365,15 +394,23 @@ async function openSmallBusinessDeclarationsOnce(page, expectedPeriod) {
     }
 
     const category = page.getByRole('cell', { name: SMALL_BUSINESS_TAX_NAME });
-    const gridResponse = page.waitForResponse(
-        (response) => matchesSmallBusinessGridResponse(response, expectedPeriod),
+    const defaultResponse = page.waitForResponse(
+        (response) => matchesSmallBusinessGridResponse(response, null),
         { timeout: 30000 }
     );
     await category.click();
     await page.locator('td.acc_item.acc_sel_item[value="58"]')
         .waitFor({ state: 'visible', timeout: 10000 });
     try {
-        const response = await gridResponse;
+        let response = await defaultResponse;
+        if (!matchesSmallBusinessGridResponse(response, expectedPeriod)) {
+            const periodResponse = page.waitForResponse(
+                (candidate) => matchesSmallBusinessGridResponse(candidate, expectedPeriod),
+                { timeout: 30000 }
+            );
+            await selectDeclarationListPeriod(page, expectedPeriod);
+            response = await periodResponse;
+        }
         const declarationCount = parseDeclarationGridCount(
             await response.json().catch(() => null)
         );
